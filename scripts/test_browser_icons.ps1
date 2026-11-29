@@ -14,6 +14,7 @@ using System.Drawing;
 using System.Collections;
 using System.Diagnostics;
 using System.Reflection;
+using System.Threading;
 using System.Windows.Forms;
 using ExperimentManagerDesktop;
 namespace ExperimentManagerDesktop {
@@ -24,6 +25,36 @@ namespace ExperimentManagerDesktop {
 static class ProfileTests {
     static int count;
     static void Check(bool result,string label) { if(!result)throw new Exception(label);count++; }
+    static void Track(BrowserAppWindow tracked,IntPtr window,Process process,long delta=0) {
+        var windows=(IDictionary)typeof(BrowserAppWindow).GetField("windows",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(tracked);
+        var type=typeof(BrowserAppWindow).GetNestedType("WindowIdentity",BindingFlags.NonPublic);
+        object identity=Activator.CreateInstance(type,true);
+        type.GetField("Pid",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(identity,process.Id);
+        type.GetField("Started",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(identity,process.StartTime.ToUniversalTime().Ticks+delta);
+        windows.Add(window,identity);
+    }
+    static void SingleWindow(string profile) {
+        using(var tracked=new BrowserAppWindow("",profile))
+        using(var owned=new Form())using(var unrelated=new Form())
+        using(var process=Process.GetCurrentProcess()) {
+            int launches=0;
+            Func<Process> launch=()=>{launches++;return null;};
+            tracked.Open(launch);tracked.Open(launch);
+            Check(launches==1,"repeated open during startup created a second window");
+            owned.Show();unrelated.Show();
+            Track(tracked,owned.Handle,process);
+            owned.WindowState=FormWindowState.Minimized;
+            tracked.Open(launch);tracked.Open(launch);
+            var deadline=DateTime.UtcNow.AddSeconds(2);
+            while(owned.WindowState==FormWindowState.Minimized&&DateTime.UtcNow<deadline){Application.DoEvents();Thread.Sleep(10);}
+            Check(owned.WindowState==FormWindowState.Normal,"existing minimized window was not restored");
+            Check(launches==1,"opening an existing window launched another browser");
+            owned.Close();Application.DoEvents();
+            tracked.Open(launch);
+            Check(launches==2,"closing the owned window did not allow a fresh launch");
+            Check(unrelated.Visible,"reopening touched an unrelated window");
+        }
+    }
     [STAThread] static int Main() {
         string profile=@"C:\Users\Test User\ExperimentManager\desktop\Controller\web-profile";
         string command="\"C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe\" --app=http://127.0.0.1:8765/ --user-data-dir=\""+profile+"\"";
@@ -42,21 +73,15 @@ static class ProfileTests {
         Check(!BrowserAppWindow.MatchesProfile(command,""),"empty expected profile excluded");
         Check(!BrowserAppWindow.MatchesProfile(null,profile),"missing command line excluded");
         Check(BrowserAppWindow.CanonicalPath("C:\\invalid\0path")=="","invalid path fails closed");
+        SingleWindow(profile);
         // Use hidden test-owned native windows to verify the actual WM_CLOSE
         // path. No browser or WMI discovery is involved in these fixtures.
         using(var tracked=new BrowserAppWindow(@"C:\test-edge.exe",profile))
         using(var owned=new Form())using(var unrelated=new Form())using(var stale=new Form())
         using(var process=Process.GetCurrentProcess()) {
             var ownedHandle=owned.Handle;var unrelatedHandle=unrelated.Handle;var staleHandle=stale.Handle;
-            var identities=(IDictionary)typeof(BrowserAppWindow).GetField("windows",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(tracked);
-            var identityType=typeof(BrowserAppWindow).GetNestedType("WindowIdentity",BindingFlags.NonPublic);
-            foreach(var window in new[]{ownedHandle,staleHandle}) {
-                object identity=Activator.CreateInstance(identityType,true);
-                identityType.GetField("Pid",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(identity,process.Id);
-                identityType.GetField("Started",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(identity,
-                    process.StartTime.ToUniversalTime().Ticks+(window==staleHandle?1:0));
-                identities.Add(window,identity);
-            }
+            Track(tracked,ownedHandle,process);
+            Track(tracked,staleHandle,process,1);
             typeof(BrowserAppWindow).GetMethod("RequestCloseTrackedWindows",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(tracked,null);
             Application.DoEvents();
             Check(owned.IsDisposed,"verified native window closed");

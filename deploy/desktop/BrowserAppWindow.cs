@@ -21,6 +21,8 @@ namespace ExperimentManagerDesktop {
         readonly Dictionary<int,long> knownProcesses=new Dictionary<int,long>();
         readonly System.Threading.Timer timer;
         DateTime nextDiscovery=DateTime.MinValue;
+        DateTime launchPendingUntil=DateTime.MinValue;
+        IntPtr primary;
         bool disposed;
         sealed class WindowIdentity { internal int Pid; internal long Started; }
 
@@ -29,7 +31,43 @@ namespace ExperimentManagerDesktop {
             timer=new System.Threading.Timer(Tick,null,Timeout.Infinite,Timeout.Infinite);
         }
 
-        internal void Start() { lock(gate) { if(!disposed){nextDiscovery=DateTime.MinValue;timer.Change(250,2000);} } }
+        internal void Open(Func<Process> launch) {
+            lock(gate) {
+                if(disposed)throw new ObjectDisposedException("BrowserAppWindow");
+                if(!ActivateExisting()) {
+                    // The desktop client may have restarted while Edge stayed open.
+                    nextDiscovery=DateTime.MinValue;
+                    Refresh();
+                    if(!ActivateExisting()&&DateTime.UtcNow>=launchPendingUntil) {
+                        using(var process=launch())if(process!=null) {
+                            try {knownProcesses[process.Id]=process.StartTime.ToUniversalTime().Ticks;}
+                            catch(InvalidOperationException) { } // Edge forwarded the launch to its existing process.
+                            catch(System.ComponentModel.Win32Exception) { }
+                        }
+                        launchPendingUntil=DateTime.UtcNow.AddSeconds(20);
+                        nextDiscovery=DateTime.MinValue;
+                    }
+                }
+                timer.Change(250,2000);
+            }
+        }
+
+        bool ActivateExisting() {
+            if(primary==IntPtr.Zero||!CanActivate(primary)) {
+                primary=IntPtr.Zero;
+                foreach(var window in windows.Keys)if(CanActivate(window)){primary=window;break;}
+            }
+            if(primary==IntPtr.Zero)return false;
+            launchPendingUntil=DateTime.MinValue;
+            if(IsIconic(primary))ShowWindowAsync(primary,9); // SW_RESTORE
+            if(!SetForegroundWindow(primary))FlashWindow(primary,true);
+            return true;
+        }
+
+        bool CanActivate(IntPtr window) {
+            WindowIdentity identity;
+            return windows.TryGetValue(window,out identity)&&StillOwnsWindow(window,identity)&&IsWindowVisible(window);
+        }
 
         void Tick(object unused) {
             // Avoid overlapping WMI requests when a machine is busy.
@@ -85,27 +123,9 @@ namespace ExperimentManagerDesktop {
                 }
                 // Window/DPI checks stay frequent, but process command lines
                 // only need rediscovery on launch or every 10 s.
-                if(DateTime.UtcNow>=nextDiscovery) {
-                nextDiscovery=DateTime.UtcNow.AddSeconds(10);
-                var options=new EnumerationOptions { ReturnImmediately=true, Timeout=TimeSpan.FromSeconds(3) };
-                using(var search=new ManagementObjectSearcher("root\\CIMV2",
-                    "SELECT ProcessId,ExecutablePath,CommandLine,CreationDate FROM Win32_Process WHERE Name='msedge.exe'",options))
-                using(var results=search.Get()) foreach(ManagementObject row in results) using(row) {
-                    if(!string.Equals(CanonicalPath(Convert.ToString(row["ExecutablePath"])),executable,StringComparison.OrdinalIgnoreCase)||
-                        !MatchesProfile(Convert.ToString(row["CommandLine"]),profile))continue;
-                    Process process=null;
-                    try {
-                        int pid=Convert.ToInt32(row["ProcessId"]);if(candidates.ContainsKey(pid))continue;
-                        process=Process.GetProcessById(pid);
-                        long observed=ManagementDateTimeConverter.ToDateTime(Convert.ToString(row["CreationDate"])).ToUniversalTime().Ticks;
-                        if(process.HasExited||Math.Abs(process.StartTime.ToUniversalTime().Ticks-observed)>=TimeSpan.TicksPerMillisecond)continue;
-                        // Hold the process handle while enumerating its windows.
-                        IntPtr held=process.Handle;candidates.Add(pid,process);process=null;
-                    } catch(ArgumentException) { }
-                    catch(InvalidOperationException) { }
-                    catch(System.ComponentModel.Win32Exception) { }
-                    finally { if(process!=null)process.Dispose(); }
-                }
+                if(DateTime.UtcNow>=nextDiscovery||DateTime.UtcNow<launchPendingUntil) {
+                    nextDiscovery=DateTime.UtcNow.AddSeconds(10);
+                    DiscoverOwners(candidates);
                 }
                 knownProcesses.Clear();
                 foreach(var item in candidates)knownProcesses[item.Key]=item.Value.StartTime.ToUniversalTime().Ticks;
@@ -113,9 +133,7 @@ namespace ExperimentManagerDesktop {
                 EnumWindows((window,unused)=> {
                     uint pid;GetWindowThreadProcessId(window,out pid);
                     Process owner;
-                    if(!candidates.TryGetValue((int)pid,out owner)||owner.HasExited||GetWindow(window,4)!=IntPtr.Zero)return true;
-                    var className=new StringBuilder(128);GetClassNameW(window,className,className.Capacity);
-                    if(className.ToString()!="Chrome_WidgetWin_1")return true;
+                    if(!candidates.TryGetValue((int)pid,out owner)||owner.HasExited||!IsBrowserWindow(window))return true;
                     ApplyIcons(window);
                     windows[window]=new WindowIdentity { Pid=(int)pid,Started=owner.StartTime.ToUniversalTime().Ticks };
                     matched++;return true;
@@ -123,8 +141,50 @@ namespace ExperimentManagerDesktop {
                 var closed=new List<IntPtr>();
                 foreach(var item in windows)if(!StillOwnsWindow(item.Key,item.Value))closed.Add(item.Key);
                 foreach(var window in closed)windows.Remove(window);
+                if(matched>0)launchPendingUntil=DateTime.MinValue;
                 return matched;
             } finally { foreach(var process in candidates.Values)process.Dispose(); }
+        }
+
+        static bool IsBrowserWindow(IntPtr window) {
+            if(!IsWindowVisible(window)||GetWindow(window,4)!=IntPtr.Zero)return false;
+            var name=new StringBuilder(128);GetClassNameW(window,name,name.Capacity);
+            return name.ToString()=="Chrome_WidgetWin_1";
+        }
+
+        void DiscoverOwners(Dictionary<int,Process> candidates) {
+            // Query only processes that already own a visible browser window.
+            // Browsers can have dozens of renderer and background processes.
+            var owners=new HashSet<int>();
+            EnumWindows((window,unused)=> {
+                if(IsBrowserWindow(window)) {
+                    uint pid;GetWindowThreadProcessId(window,out pid);
+                    if(pid!=0&&!candidates.ContainsKey((int)pid))owners.Add((int)pid);
+                }
+                return true;
+            },IntPtr.Zero);
+            string browser=Path.GetFileNameWithoutExtension(executable);
+            foreach(int pid in owners) {
+                Process process=null;
+                try {
+                    process=Process.GetProcessById(pid);
+                    if(!string.Equals(process.ProcessName,browser,StringComparison.OrdinalIgnoreCase))continue;
+                    IntPtr held=process.Handle;
+                    using(var search=new ManagementObjectSearcher("SELECT ExecutablePath,CommandLine,CreationDate FROM Win32_Process WHERE ProcessId="+pid))
+                    using(var results=search.Get())foreach(ManagementObject row in results) using(row) {
+                        if(!string.Equals(CanonicalPath(Convert.ToString(row["ExecutablePath"])),executable,StringComparison.OrdinalIgnoreCase)||
+                            !MatchesProfile(Convert.ToString(row["CommandLine"]),profile))continue;
+                        long observed=ManagementDateTimeConverter.ToDateTime(Convert.ToString(row["CreationDate"])).ToUniversalTime().Ticks;
+                        if(process.HasExited||Math.Abs(process.StartTime.ToUniversalTime().Ticks-observed)>=TimeSpan.TicksPerMillisecond)continue;
+                        candidates.Add(pid,process);process=null;break;
+                    }
+                } catch(ArgumentException) { }
+                catch(InvalidOperationException) { }
+                catch(System.ComponentModel.Win32Exception) { }
+                catch(ManagementException ex) { Debug.WriteLine("Browser discovery: "+ex.Message); }
+                catch(UnauthorizedAccessException ex) { Debug.WriteLine("Browser discovery: "+ex.Message); }
+                finally {if(process!=null)process.Dispose();}
+            }
         }
 
         Icon IconAt(int size) { Icon icon;if(!icons.TryGetValue(size,out icon)){icon=App.LoadIcon(new Size(size,size));icons.Add(size,icon);}return icon; }
@@ -161,7 +221,10 @@ namespace ExperimentManagerDesktop {
             while(true) {
                 bool remaining=false;
                 lock(gate)foreach(var window in windows)if(StillOwnsWindow(window.Key,window.Value)){remaining=true;break;}
-                if(!remaining)return;
+                if(!remaining) {
+                    lock(gate)launchPendingUntil=DateTime.MinValue;
+                    return;
+                }
                 if(DateTime.UtcNow>=deadline)throw new InvalidOperationException("实验台窗口仍在关闭，请确认窗口中的提示后重试退出。");
                 Thread.Sleep(100);
             }
@@ -194,6 +257,11 @@ namespace ExperimentManagerDesktop {
         [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc callback,IntPtr parameter);
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window,out uint processId);
         [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window,uint command);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
+        [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr window,int command);
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+        [DllImport("user32.dll")] static extern bool FlashWindow(IntPtr window,bool invert);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr window,StringBuilder name,int maximum);
         [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr window);
         [DllImport("user32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool PostMessageW(IntPtr window,uint message,IntPtr wParam,IntPtr lParam);

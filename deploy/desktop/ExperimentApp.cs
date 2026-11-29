@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.IO.Compression;
+using System.IO.MemoryMappedFiles;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
@@ -80,6 +81,7 @@ namespace ExperimentManagerDesktop {
         internal static string SettingsRoot { get { return SettingsDirectory??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ExperimentManager", "desktop", Role); } }
         internal static string SettingsFile { get { return Path.Combine(SettingsRoot, "settings.json"); } }
         internal static string InstanceKey {get{return "Local\\ExperimentManager-"+Role+"-"+(Environment.UserDomainName+"-"+Environment.UserName).Replace('\\','-');}}
+        [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int processId);
         internal static string Arg(string[] args, string key) { for (int i=0; i<args.Length-1; i++) if(args[i]==key) return args[i+1]; return null; }
         internal static bool Has(string[] args, string key) { return Array.IndexOf(args, key)>=0; }
         internal static string Text(Dictionary<string,object> obj, string key, string fallback="") { return obj.ContainsKey(key) && obj[key]!=null ? Convert.ToString(obj[key]) : fallback; }
@@ -328,8 +330,18 @@ namespace ExperimentManagerDesktop {
                 }
                 string key=InstanceKey; bool created;
                 using(var mutex=new Mutex(true,key,out created)) using(var show=new EventWaitHandle(false,EventResetMode.AutoReset,key+"-Open"))
-                using(var preferences=new EventWaitHandle(false,EventResetMode.AutoReset,key+"-Settings")) {
-                    if(!created) { if(Has(args,"--settings"))preferences.Set();else show.Set(); return; }
+                using(var preferences=new EventWaitHandle(false,EventResetMode.AutoReset,key+"-Settings"))
+                using(var owner=Worker?null:MemoryMappedFile.CreateOrOpen(key+"-WindowOwner",sizeof(int)))
+                using(var ownerPid=owner==null?null:owner.CreateViewAccessor()) {
+                    if(!created) {
+                        if(ownerPid!=null) {
+                            int pid=ownerPid.ReadInt32(0);
+                            if(pid>0)AllowSetForegroundWindow(pid);
+                        }
+                        if(Has(args,"--settings"))preferences.Set();else show.Set();
+                        return;
+                    }
+                    if(ownerPid!=null)using(var self=Process.GetCurrentProcess())ownerPid.Write(0,self.Id);
                     using(var desktop=Worker?WorkerBoot.OpenDesktopPresence():null)
                     using(var form=new ClientForm(args)) {
                         ClientTrace("client_started");
@@ -496,6 +508,7 @@ namespace ExperimentManagerDesktop {
         readonly DesktopRetrySchedule hostRestoreRetry=new DesktopRetrySchedule(),hostReleaseRetry=new DesktopRetrySchedule();string lastWorkerStartError="";
         UpdateForm updateDialog;
         BrowserAppWindow browserWindowIcons;
+        string browserWindowUrl;
         bool resumeWorkerAfterUpdate;
         bool startingAfterUpdate;
         bool deactivated;
@@ -1077,7 +1090,7 @@ namespace ExperimentManagerDesktop {
             deactivated=true;settings["deactivated"]=true;App.SaveSettings(settings);
             if(!App.Worker&&browserWindowIcons!=null)await Task.Run(()=>browserWindowIcons.CloseOwnedWindows());
         }
-        async void OpenController(){await Execute(async()=>{deactivated=false;settings["deactivated"]=false;App.SaveSettings(settings);var result=await Controller("controller-open");string url=App.Text(result,"url");if(!string.IsNullOrEmpty(url)){OpenAppWindow(url);Hide();}});}
+        async void OpenController(){await Execute(async()=>{deactivated=false;settings["deactivated"]=false;App.SaveSettings(settings);var result=await Controller("controller-open");string url=App.Text(result,"url");if(!string.IsNullOrEmpty(url)){await OpenAppWindow(url);Hide();}});}
         void DisplayInactive(){summary.Text=(App.Worker?(App.Flag(settings,"resources_released")?"已停用 · 资源已释放":"已停用 · 资源释放未完成"):"已停用")+" · 点击“"+(App.Worker?"启用算力":"打开工作空间")+"”恢复\n"+App.Text(settings,"release_detail","实验记录与连接身份已保留。");}
         void ImportClipboard(){
             try {
@@ -1170,14 +1183,17 @@ namespace ExperimentManagerDesktop {
                 if(lastLog.StartsWith("/"))lastLog="\\\\wsl.localhost\\"+SelectedDistribution+lastLog.Replace('/','\\');
             } else if(File.Exists(lastLog)) { using(var stream=new FileStream(lastLog,FileMode.Open,FileAccess.Read,FileShare.ReadWrite)) {if(stream.Length>48000)stream.Seek(-48000,SeekOrigin.End);using(var reader=new StreamReader(stream)){string text=reader.ReadToEnd();log.Text=text.Length>12000?text.Substring(text.Length-12000):text;}} }
         }
-        void OpenAppWindow(string url) {
+        async Task OpenAppWindow(string url) {
             string edge=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),"Microsoft","Edge","Application","msedge.exe");
             if(!File.Exists(edge))edge=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Microsoft","Edge","Application","msedge.exe");
             if(!File.Exists(edge)){Process.Start(new ProcessStartInfo(url){UseShellExecute=true});return;}
             string profile=Path.Combine(App.SettingsRoot,"web-profile");
             if(browserWindowIcons==null)browserWindowIcons=new BrowserAppWindow(edge,profile);
-            browserWindowIcons.Start();
-            Process.Start(new ProcessStartInfo(edge,App.Arguments("--app="+url,"--user-data-dir="+profile,"--no-first-run","--no-default-browser-check")){UseShellExecute=false,CreateNoWindow=true});
+            if(browserWindowUrl!=null&&browserWindowUrl!=url)await Task.Run(()=>browserWindowIcons.CloseOwnedWindows());
+            await Task.Run(()=>browserWindowIcons.Open(()=>Process.Start(new ProcessStartInfo(edge,
+                App.Arguments("--app="+url,"--user-data-dir="+profile,"--no-first-run","--no-default-browser-check")){
+                    UseShellExecute=false,CreateNoWindow=true})));
+            browserWindowUrl=url;
         }
     }
 }
