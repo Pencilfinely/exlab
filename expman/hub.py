@@ -21,6 +21,7 @@ import secrets
 import socket
 import sqlite3
 import threading
+import time
 import urllib.error
 from urllib.parse import parse_qs, urlsplit
 import uuid
@@ -676,6 +677,15 @@ class Hub(ExecutionControlHubMixin, ComputePolicyHubMixin, ResultHubMixin, Matri
         command = {"action": action, "command_id": command_id}
         self._event(row["id"], "command", {**command, "reason": reason} if reason else command)
         return {"id": row["id"], **command}
+
+    def poll_execution_leases(self):
+        with self.lock:
+            if (self.updating or self.center_state["mode"] != "primary"
+                    or not self.db.execute("SELECT 1 FROM execution_leases WHERE expired=0 AND (deadline<=? OR epoch!=?) LIMIT 1",
+                                           (time.monotonic(), self.lease_epoch)).fetchone()):
+                return
+            with self.transaction():
+                self._assign()
 
     def _assign(self):
         self._expire_leases()

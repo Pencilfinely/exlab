@@ -15,7 +15,7 @@ class LeaseTests(unittest.TestCase):
     manifest = dynamic.DynamicComputeTests.manifest
     upload = dynamic.DynamicComputeTests.upload
 
-    def job(self):
+    def job(self, default=False):
         env = {"profile": "gpu", "image": "example@sha256:" + "b" * 64}
         repo = "https://example.test/repo.git"
         self.snap = {**dynamic.snapshot(), "gpus": [{"uuid": "GPU-one", "profiles": ["gpu"], "total_mb": 12000}],
@@ -23,6 +23,8 @@ class LeaseTests(unittest.TestCase):
         self.snap["capabilities"].append(execution_lease.CAPABILITY)
         spec = {"backend": "docker", "source": {"repo": repo, "commit": "a" * 40}, "command": ["python", "train.py"],
                 "environments": [env], "resume_supported": True, "planning": {"lease_seconds": 60}}
+        if default:
+            del spec["planning"]
         job = self.hub.submit({"spec": spec, "request_id": "leased"})["ids"][0]
         self.assertIsNone(self.hub.job(job)["node_id"])
         self.assertFalse(self.sync("a", snap=self.snap)["jobs"][0]["lease_granted"])
@@ -35,6 +37,22 @@ class LeaseTests(unittest.TestCase):
     def expire(self, job):
         with self.hub.transaction():
             self.hub.db.execute("UPDATE execution_leases SET deadline=0 WHERE job_id=?", (job,))
+
+    def test_default_lease_expires_after_thirty_minutes_and_transfers_checkpoint(self):
+        job = self.job(default=True)
+        self.upload(job)
+        lease = self.hub.db.execute("SELECT seconds,deadline FROM execution_leases WHERE job_id=?", (job,)).fetchone()
+        self.assertEqual(lease["seconds"], 1800)
+        self.assertEqual(self.hub.job(job)["spec"]["planning"]["lease_seconds"], 1800)
+        self.hub.db.execute("UPDATE nodes SET last_seen=0 WHERE id='a'")
+        with patch("expman.execution_control.time.monotonic", return_value=lease["deadline"] - 1):
+            self.hub.poll_execution_leases()
+        self.assertEqual(self.hub.job(job)["node_id"], "a")
+        with patch("expman.execution_control.time.monotonic", return_value=lease["deadline"]):
+            self.hub.poll_execution_leases()
+        recovered = self.hub.job(job)
+        self.assertEqual((recovered["node_id"], recovered["generation"]), ("b", 2))
+        self.assertEqual(recovered["resume_checkpoint"], self.manifest())
 
     def test_only_complete_checkpoint_moves_to_a_new_generation(self):
         job = self.job()

@@ -6,6 +6,7 @@ import math
 import hashlib
 import json
 from .common import now
+from . import execution_lease
 
 
 def _valid_number(value):
@@ -40,7 +41,7 @@ def in_window(snapshot):
 
 
 def eligible(task, snapshot):
-    if task.get("planning", {}).get("lease_seconds") and "docker-execution-lease-v1" not in snapshot.get("capabilities", []):
+    if task.get("planning", {}).get("lease_seconds") and execution_lease.CAPABILITY not in snapshot.get("capabilities", []):
         return False
     if not in_window(snapshot):
         return False
@@ -152,6 +153,11 @@ def _bind_project(task, snapshot, original):
 
 def choose_assignment(task, nodes, counts):
     """Return an eligible node and the exact node-local spec to persist atomically."""
+    planning = task.get("planning", {})
+    if ("lease_seconds" not in planning and planning.get("migrate") is not False
+            and task.get("backend") == "docker" and task.get("resume_supported") is True
+            and task.get("result_delivery", {}).get("mode") == "lightweight"):
+        task = {**task, "planning": {**planning, "lease_seconds": execution_lease.DEFAULT_SECONDS}}
     candidates = []
     timestamp = now()
     original = None

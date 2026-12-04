@@ -84,6 +84,8 @@ def initialize(db):
             job_id TEXT PRIMARY KEY REFERENCES jobs(id), generation INTEGER NOT NULL, attempt INTEGER NOT NULL,
             seconds INTEGER NOT NULL, epoch TEXT NOT NULL, deadline REAL NOT NULL,
             granted INTEGER NOT NULL DEFAULT 0, expired INTEGER NOT NULL DEFAULT 0);
+        CREATE INDEX IF NOT EXISTS execution_leases_pending ON execution_leases(deadline)
+            WHERE expired=0;
         CREATE TABLE IF NOT EXISTS execution_checkpoint_uploads (
             job_id TEXT NOT NULL REFERENCES jobs(id), attempt INTEGER NOT NULL, generation INTEGER NOT NULL,
             sha256 TEXT NOT NULL, manifest TEXT NOT NULL, complete INTEGER NOT NULL DEFAULT 0,
@@ -311,19 +313,26 @@ class ExecutionControlHubMixin:
             destinations = [n for n in nodes if CAPABILITY in n["snapshot"].get("capabilities", [])]
             if handoff["target_node_id"]:
                 destinations = [n for n in destinations if n["id"] == handoff["target_node_id"]]
-            elif fence or handoff["reason"] == "手动交接":
+            elif handoff["reason"] == "手动交接":
                 destinations = [n for n in destinations if n["id"] != row["node_id"]]
-            assignment = choose_assignment(spec, destinations, counts)
+            if fence and not handoff["target_node_id"]:
+                alternatives = [n for n in destinations if n["id"] != row["node_id"]]
+                assignment = choose_assignment(spec, alternatives, counts)
+                if assignment is None:
+                    # A recovered original node can take a new, fenced generation.
+                    assignment = choose_assignment(spec, destinations, counts)
+            else:
+                assignment = choose_assignment(spec, destinations, counts)
             if not assignment:
                 self.db.execute("UPDATE execution_handoffs SET status='waiting_capacity',updated=? WHERE job_id=?", (now(), row["id"]))
                 continue
             target, generation, attempt = assignment["node_id"], row["generation"] + 1, row["attempt"] + 1
             self.db.execute("UPDATE execution_owners SET last_attempt=? WHERE job_id=? AND generation=?", (row["attempt"], row["id"], row["generation"]))
-            self._record_execution_owner(row["id"], target, generation, attempt)
             self.db.execute("UPDATE jobs SET node_id=?,spec=?,state='assigned',generation=?,attempt=?,seq=0,execution_state=NULL,"
                             "resume_checkpoint=?,action=NULL,command_ack=command_id,resume_after_attempt=NULL,updated=?,detail=? WHERE id=?",
                             (target, json.dumps(assignment["spec"]), generation, attempt, json.dumps(resume) if resume else None,
                              now(), ("执行租约到期，正在交接至 " if fence else "已确认原进程停止，正在交接至 ") + target, row["id"]))
+            self._record_execution_owner(row["id"], target, generation, attempt)
             self.db.execute("UPDATE execution_handoffs SET status='assigned',updated=? WHERE job_id=?", (now(), row["id"]))
             self._event(row["id"], "ownership_transferred", {"from": row["node_id"], "to": target,
                 "generation": generation, "attempt": attempt, "checkpoint": resume})

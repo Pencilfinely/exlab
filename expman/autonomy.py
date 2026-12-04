@@ -5,6 +5,7 @@ import copy
 import hashlib
 import json
 import os
+import sqlite3
 import threading
 import uuid
 
@@ -527,6 +528,11 @@ class AgentManager:
     def _rules_loop(self):
         # A slow model call must never hold up frequent deterministic inspection.
         while not self.stop.is_set():
+            try:
+                self.hub.poll_execution_leases()
+            except (ValueError, sqlite3.Error):
+                # A transaction that raced an update or role change can retry.
+                pass
             self._inspect()
             self.stop.wait(.5)
 

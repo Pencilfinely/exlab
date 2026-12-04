@@ -97,7 +97,7 @@ python -m expman.worker_service compute-policy --require-ac
 
 ### 断电或长期断网时由其他节点接管
 
-在新任务的「运行时间与交接策略」中勾选允许跨节点接手，并填写「失联停训宽限期」，例如 120 秒。范围为 30 至 3600 秒。留空时，Worker 可以在离线期间继续训练。使用 API 时，设置 `planning.lease_seconds`。Center、原节点和接手节点均需 0.6.12 或更新版本。
+Center 0.6.20 起，新分配的可迁移、可原生续训的轻量 Docker 任务默认使用 30 分钟执行租约。在「运行时间与交接策略」可指定 30 至 3600 秒，或取消允许跨节点接手。API 的对应字段为 `planning.lease_seconds` 和 `planning.migrate`。Worker 需支持 0.6.12 引入的执行租约协议。
 
 租约适用于使用轻量结果协议、声明 `resume_supported: true` 的 Docker 任务。镜像中需提供 `python3`，算法应在训练期间定期发布完整的模型、优化器和其他续训状态。候选节点及 GPU 限制须覆盖至少一个具备相同项目、数据和兼容镜像的备用节点。
 
