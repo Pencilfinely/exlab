@@ -9,12 +9,20 @@
     const snap=worker.snapshot||{},availability=snap.availability||{},control=snap.compute_control;
     const mode=availability.mode||'available',pending=worker.compute_policy&&worker.compute_policy.revision!==(snap.compute_policy_revision||0);
     const matching=control&&control.policy&&['mode','revision','source','until','reason'].every(key=>(control.policy[key]??null)===(availability[key]??null));
-    const hostConfirmed=snap.host_control?.online&&snap.host_control.matches;
-    if(hostConfirmed&&snap.host_control.phase==='restarting')return {label:'正在恢复运行环境',detail:snap.host_control.detail};
+    const host=snap.host_control,hostConfirmed=host?.online&&host.matches,runtime=host?.online?host.runtime?.state:null;
+    if(hostConfirmed&&host.phase==='restarting'&&(!runtime||runtime==='starting'))return {label:'正在恢复运行环境',detail:host.detail};
     if(hostConfirmed&&snap.host_control.phase==='blocked'&&mode!=='release')return {label:'运行环境操作未完成',detail:snap.host_control.detail};
-    if(pending&&!hostConfirmed)return {label:'策略待 Worker 接收',detail:'已保存的策略尚未被 Worker 接收，不能据此确认实验停止或资源释放。'};
     if(worker.online===false||!snap.host_control?.online&&worker.last_seen!==undefined&&Date.now()/1000-worker.last_seen>=45)
       return {label:'离线 · 当前执行状态未知',detail:matching?'上次回报：'+phaseLabels[control.phase]+'。'+control.detail:'等待 Worker 连接并核验；离线不能视为已释放。'};
+    if(runtime==='held')return {label:'在线 · 本机已停用算力',detail:'请在 Windows Worker 上解除本机停用。'};
+    if(runtime==='starting')return {label:'正在恢复运行环境',detail:'等待 Docker / WSL 和 Worker 就绪。'};
+    if(host?.online&&host.activation_pending&&mode==='available')
+      return {label:'等待 Windows 启用资源',detail:'启动请求已保存，等待 Worker 回执。'};
+    if((mode==='available'||mode==='drain')&&host?.online&&worker.worker_online===false)
+      return {label:'在线 · 资源未启用',detail:runtime==='dormant'?'Windows 控制代理在线，算力运行环境尚未启用。':'Windows 控制代理在线，等待算力 Worker 上线。'};
+    if((mode==='available'||mode==='drain')&&snap.runtime_host==='windows'&&snap.docker_available===false)
+      return {label:'资源未启用',detail:'Worker 尚未确认 Docker 可用。'};
+    if(pending&&!hostConfirmed)return {label:'策略待 Worker 接收',detail:'已保存的策略尚未被 Worker 接收，不能据此确认实验停止或资源释放。'};
     if(matching){
       if(control.phase==='released'&&control.runtime_retained)return {label:'训练已停止 · 运行环境仍保留',detail:control.detail};
       if(control.phase==='released'&&(!control.resources_released||!control.experiments_stopped)||control.phase==='stopped'&&!control.experiments_stopped)
@@ -22,7 +30,6 @@
       return {label:worker.mode==='drain'&&mode==='available'?'已暂停接单':phaseLabels[control.phase]||'等待核验',detail:control.detail};
     }
     if(mode==='stop'||mode==='release')return {label:'等待 Worker 核验',detail:'已请求'+modeLabels[mode]+'；尚未收到匹配的执行结果。'+((snap.capabilities||[]).includes('compute-control-v2')?'':'此 Worker 需要升级后才能回传停止与释放核验。')};
-    if(snap.host_control?.online&&worker.worker_online===false)return {label:'控制在线 · 算力未启动',detail:'Windows 控制代理在线，等待运行环境及 Worker 恢复。'};
     return {label:mode==='drain'||worker.mode==='drain'?'已暂停接单 · 实验继续':'允许接单',detail:availability.reason||''};
   }
   const localTime=seconds=>{if(!seconds)return '';const d=new Date(seconds*1000);return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);};
@@ -37,6 +44,7 @@
   }
   function restrictions(worker){
     const snap=worker.snapshot||{},policies=[['本机',snap.local_compute_policy],['Center',worker.compute_policy]],notes=[],now=Date.now()/1000;
+    if(snap.host_control?.online&&snap.host_control.runtime?.state==='held')notes.push('Worker 已在 Windows 本机手动停用。');
     for(const [source,policy] of policies){
       if(!policy)continue;
       if(source==='本机'&&policy.mode&&policy.mode!=='available'&&(policy.until==null||policy.until>now))notes.push('本机也设置了暂停，需要在该节点的“暂停 / 恢复”中恢复。');
@@ -46,8 +54,10 @@
     return [...new Set(notes)];
   }
   function pauseEditor(worker,ctx,preset='pause'){
-    const {node,api,refresh,notify}=ctx,snap=worker.snapshot||{},supported=(snap.capabilities||[]).includes('dynamic-compute-v1'),confirmed=(snap.capabilities||[]).includes('compute-control-v2');
+    const {node,api,refresh,notify}=ctx,snap=worker.snapshot||{},confirmed=(snap.capabilities||[]).includes('compute-control-v2');
     const original={...defaults(),...clone(worker.compute_policy||{})},resuming=preset==='available',runtime=snap.runtime_host==='windows';
+    const activateRuntime=resuming&&runtime&&Boolean(snap.host_control?.runtime||worker.worker_online===false||worker.online===false||snap.docker_available===false);
+    const supported=(snap.capabilities||[]).includes('dynamic-compute-v1')||activateRuntime;
     const holds=restrictions(worker),centerPaused=worker.mode==='drain'||original.mode!=='available'&&(original.until==null||original.until>Date.now()/1000);
     const dialog=node('dialog',undefined,'workspace-dialog compute-dialog'),form=node('form'),feedback=node('p','','inline-feedback');
     form.append(node('h2',`${worker.display_name||worker.id} · ${resuming?(runtime?'启用资源并接单':'恢复接单'):'暂停节点'}`),node('p','当前：'+nodeState(worker).label,'compute-current'));
@@ -94,9 +104,10 @@
       if(!pending||pending.signature!==signature){
         const until=resuming||duration.value==='manual'?null:duration.value==='custom'?customTime:Date.now()/1000+Number(duration.value)*60;
         pending={signature,payload:supported?{node_id:worker.id,expected_node_mode:worker.mode||'run',policy:{...original,mode:selected,until,reason:resuming?'':modeLabels[selected]}}:{node_id:worker.id,mode:resuming?'run':'drain',expected_mode:worker.mode||'run'}};
+        if(supported&&activateRuntime&&!holds.length)pending.payload.activate_runtime=true;
       }
       save.disabled=true;
-      try{await api(supported?'/api/compute-policy':'/api/node-mode',pending.payload);dialog.close();notify(resuming?'恢复接单请求已发送。':'暂停请求已发送。');await refresh();}
+      try{await api(supported?'/api/compute-policy':'/api/node-mode',pending.payload);dialog.close();notify(pending.payload.activate_runtime?'已请求 Windows 启用资源，等待 Worker 回执。':resuming?'接单策略已保存。':'暂停请求已发送。');await refresh();}
       catch(error){feedback.textContent='未确认成功：'+error.message+'。可原样重试。';}
       finally{save.disabled=false;}
     };

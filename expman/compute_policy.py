@@ -228,18 +228,22 @@ class ComputePolicyHubMixin:
 
     def set_compute_policy(self, payload):
         from .hub import APIError
-        if not isinstance(payload, dict) or not {"node_id", "policy"} <= set(payload) or set(payload) - {"node_id", "policy", "expected_node_mode"}:
+        from . import host_control
+        if not isinstance(payload, dict) or not {"node_id", "policy"} <= set(payload) or set(payload) - {"node_id", "policy", "expected_node_mode", "activate_runtime"}:
             raise ValueError("node_id and policy are required")
         unified = "expected_node_mode" in payload
         if unified and payload["expected_node_mode"] not in ("run", "drain"):
             raise ValueError("expected_node_mode must be run or drain")
         desired = validate(payload["policy"])
+        activate = payload.get("activate_runtime", False)
+        if type(activate) is not bool or (activate and (not unified or desired["mode"] != "available" or desired["until"] is not None)):
+            raise ValueError("Runtime activation requires an explicit request to resume admissions")
         with self.transaction():
             row = self.db.execute("SELECT snapshot,mode FROM nodes WHERE id=?", (payload["node_id"],)).fetchone()
             if row is None:
                 raise APIError(404, "Unknown node")
             capabilities = json.loads(row[0]).get("capabilities", [])
-            if CAPABILITY not in capabilities:
+            if CAPABILITY not in capabilities and not activate:
                 raise APIError(409, "请先升级 Worker 并等待连接，再设置可用策略")
             if desired["mode"] == "stop" and CONTROL_CAPABILITY not in capabilities:
                 raise APIError(409, "请先升级 Worker，当前版本不能区分停止实验与释放资源")
@@ -259,23 +263,38 @@ class ComputePolicyHubMixin:
                 self._assign()
                 return {"policy": policy, **({"node_mode": "run"} if unified else {})}
 
-            if same and desired["revision"] in (revision, revision - 1):
+            if replay and activate:
+                if not self.db.execute("SELECT 1 FROM node_host_activation WHERE node_id=? AND revision=?",
+                                       (payload["node_id"], revision)).fetchone():
+                    raise APIError(409, "此恢复请求已变化，请重新打开节点操作")
+                return finish(previous)
+            if same and desired["revision"] in (revision, revision - 1) and not activate:
                 return finish(previous)
             if desired["revision"] != revision:
                 raise APIError(409, "可用策略已变化，请重新载入")
             desired["revision"] += 1
+            if activate:
+                host_control.validate_activation(self, payload["node_id"])
+                self.db.execute("INSERT OR REPLACE INTO node_host_activation(node_id,revision) VALUES (?,?)",
+                                (payload["node_id"], desired["revision"]))
             self.db.execute("INSERT OR REPLACE INTO node_compute_policies VALUES (?,?)", (payload["node_id"], json.dumps(desired, allow_nan=False)))
             return finish(desired)
 
     def _scheduling_nodes(self):
         from .hub_read_model import workload_keys, TERMINAL_SQL
+        from .host_control import blocks_scheduling
         nodes = []
+        timestamp = now()
+        host_reports = {row["node_id"]: row for row in self.db.execute(
+            "SELECT node_id,value,updated FROM node_host_control WHERE updated>=?", (timestamp - 45,))}
         for row in self.db.execute("SELECT * FROM nodes"):
             node = dict(row)
             node["snapshot"] = node_catalog.hydrate(self.db, node["id"], json.loads(node["snapshot"]))
             policy = self._compute_policy(node["id"])
             if policy:
                 apply(node["snapshot"], policy)
+            if blocks_scheduling(host_reports.get(node["id"]), timestamp):
+                node["snapshot"].setdefault("policy", {})["run_enabled"] = False
             nodes.append(node)
         by_id = {node["id"]: node for node in nodes}
         samples = {}

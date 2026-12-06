@@ -15,6 +15,9 @@ namespace ExperimentManagerDesktop {
         readonly object syncGate=new object();
         readonly object stateGate=new object();
         Dictionary<string,object> link;
+        string runtimeState="unknown";
+        long activationAck;
+        bool runtimeProtocol=true;
         internal Dictionary<string,object> Report { get; private set; }
         internal bool Linked { get { return link!=null; } }
         internal string NodeId { get { return link==null?"":App.Text(link,"node_id"); } }
@@ -54,14 +57,43 @@ namespace ExperimentManagerDesktop {
             Save();
             }
         }
+        internal void ObserveRuntime(string state,long activation=0) {
+            lock(stateGate) {
+                runtimeState=state;
+                if(activation>0&&state=="ready")activationAck=activation;
+            }
+        }
+        internal static long Activation(Dictionary<string,object> desired) {
+            long revision;
+            return desired!=null&&Int64.TryParse(App.Text(desired,"activation_revision"),out revision)&&revision>0?revision:0;
+        }
+        internal static bool ShouldActivate(Dictionary<string,object> desired,bool localHold,bool restoringCenterRelease) {
+            return !localHold&&App.Text(desired,"mode")=="available"&&(restoringCenterRelease||Activation(desired)>0);
+        }
         internal Dictionary<string,object> Sync() {
             // A runtime operation and the regular heartbeat can both request a
             // sync. Serialize requests and snapshot the immutable link/report so
             // an older response cannot validate a newly connected node.
             lock(syncGate) {
                 Dictionary<string,object> currentLink,currentReport;
-                lock(stateGate){currentLink=link;currentReport=Report;}
-                return SyncSnapshot(currentLink,currentReport);
+                Dictionary<string,object> runtime;
+                lock(stateGate) {
+                    currentLink=link;currentReport=Report;
+                    runtime=new Dictionary<string,object>{{"state",runtimeState}};
+                    if(activationAck>0)runtime["activation_ack"]=activationAck;
+                }
+                var report=runtimeProtocol?(currentReport==null?new Dictionary<string,object>():new Dictionary<string,object>(currentReport)):currentReport;
+                if(runtimeProtocol)report["runtime"]=runtime;
+                Dictionary<string,object> desired;
+                try {desired=SyncSnapshot(currentLink,report);}
+                catch(WebException ex) {
+                    var response=ex.Response as HttpWebResponse;
+                    if(!runtimeProtocol||response==null||response.StatusCode!=HttpStatusCode.BadRequest)throw;
+                    response.Dispose();
+                    desired=SyncSnapshot(currentLink,currentReport);
+                }
+                runtimeProtocol=App.Text(desired,"runtime_protocol")=="1";
+                return desired;
             }
         }
         static Dictionary<string,object> SyncSnapshot(Dictionary<string,object> link,Dictionary<string,object> report) {
@@ -95,6 +127,11 @@ namespace ExperimentManagerDesktop {
         internal static async Task<bool> RuntimeClosed(Func<Task<string>> readInventory,Func<Task<bool>> dockerStopped) {
             string inventory=await readInventory();
             return DesktopRuntime.RunningDistributions(inventory).Length==0&&await dockerStopped();
+        }
+        internal static Task<bool> DistributionRunning(string name) {
+            return Task.Run(()=>Array.Exists(DesktopRuntime.RunningDistributions(
+                App.RunWithTimeout(15000,"wsl.exe","--list","--running","--quiet")),
+                item=>item.Equals(name,StringComparison.OrdinalIgnoreCase)));
         }
     }
     // Keep the Windows connection alive while a single runtime operation waits

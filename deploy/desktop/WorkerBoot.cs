@@ -227,6 +227,7 @@ namespace ExperimentManagerDesktop {
                                 }
                             }
                             WriteStatus("released","算力已停用，指定 Ubuntu 已关闭；Windows 控制连接仍在线。");
+                            host.ObserveRuntime(local=="release"?"held":"dormant");
                             if(desired!=null&&App.Text(desired,"mode")=="release")host.Observe(App.Text(desired,"intent"),"released","无人值守运行环境已释放。",new Dictionary<string,object>{{"resources_released",true},{"docker_stopped",true},{"wsl_stopped",true},{"agents_stopped",true}});
                         } else {
                             if(desired!=null&&App.Flag(desired,"require_ac")&&System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus!=System.Windows.Forms.PowerLineStatus.Online)
@@ -234,12 +235,14 @@ namespace ExperimentManagerDesktop {
                             var current=Command(c,"status");
                             if(App.Flag(current,"running")&&(App.Text(current,"status")=="online"||App.Text(current,"status")=="offline")) {
                                 hold=EnsureHold(c,hold);
+                                host.ObserveRuntime("ready",DesktopHostControl.Activation(desired));
                                 if(desired!=null)host.Observe(App.Text(desired,"intent"),"retained","Docker / WSL 已启用，Worker 正在运行。");
                                 WriteStatus(App.Text(current,"status"),App.Text(current,"detail"));
                                 if(updates.Tick())return StartInstalledVersion;
                                 retry.Completed();Thread.Sleep(5000);continue;
                             }
                             WriteStatus("starting","正在检查独立 Docker 与 GPU…");
+                            host.ObserveRuntime("starting");
                             if(desired!=null)host.Observe(App.Text(desired,"intent"),"restarting","正在启用 Docker / WSL 并检查 GPU。");
                             App.RunWithTimeout(45000,"wsl.exe","-d",c.Distribution,"-u","root","--exec","systemctl","start",ServiceName(c));
                             var check=Inspect(c);if(!App.Flag(check,"ready")||App.Text(check,"node_id")!=c.NodeId)throw new IOException(App.Text(check,"detail","节点检查未通过。"));
@@ -249,7 +252,7 @@ namespace ExperimentManagerDesktop {
                             if(App.Text(state,"status")=="failed"||App.Text(state,"status")=="exit_failed")throw new IOException(App.Text(state,"detail"));
                         }
                         retry.Completed();Thread.Sleep(5000);
-                    } catch(Exception ex){WriteStatus("failed",ex.Message);if(host.Linked&&desired!=null){try{host.Observe(App.Text(desired,"intent"),"blocked",ex.Message);}catch(Exception){}}retry.Failed(DateTime.UtcNow);Thread.Sleep(1000);}
+                    } catch(Exception ex){WriteStatus("failed",ex.Message);host.ObserveRuntime("unknown");if(host.Linked&&desired!=null){try{host.Observe(App.Text(desired,"intent"),"blocked",ex.Message);}catch(Exception){}}retry.Failed(DateTime.UtcNow);Thread.Sleep(1000);}
                 }} finally {if(hold!=null)hold.Dispose();}
             }
             return 0;

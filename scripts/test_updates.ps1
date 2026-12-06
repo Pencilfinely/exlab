@@ -941,6 +941,15 @@ static class InstallProbeTests {
         Assert(!DesktopHostControl.RuntimeClosed(()=>Task.FromResult("docker-desktop\n"),()=>Task.FromResult(true)).GetAwaiter().GetResult(),"Running Docker was called released.");
         Assert(!DesktopHostControl.RuntimeClosed(()=>Task.FromResult("Debian\n"),()=>Task.FromResult(true)).GetAwaiter().GetResult(),"Another running WSL was called fully released.");
         Assert(!DesktopHostControl.RuntimeClosed(()=>Task.FromResult(""),()=>Task.FromResult(false)).GetAwaiter().GetResult(),"WSL-only closure masqueraded as Docker closure.");
+        var activation=new Dictionary<string,object>{{"mode","available"}};
+        Assert(!DesktopHostControl.ShouldActivate(activation,false,false),"An available policy powered on a dormant Worker.");
+        Assert(DesktopHostControl.ShouldActivate(activation,false,true),"Timed Center release lost automatic restore.");
+        activation["activation_revision"]=7;
+        Assert(DesktopHostControl.ShouldActivate(activation,false,false)&&DesktopHostControl.Activation(activation)==7,
+            "An explicit Center command did not activate a cold Worker.");
+        Assert(!DesktopHostControl.ShouldActivate(activation,true,false),"Remote enable bypassed a local Windows hold.");
+        activation["mode"]="drain";
+        Assert(!DesktopHostControl.ShouldActivate(activation,false,false),"A stale activation bypassed a changed policy.");
         File.Delete(path);
     }
     static void WorkerRestoreReadiness(string folder) {

@@ -90,6 +90,44 @@ class HostControlTests(unittest.TestCase):
             host_control.sync(self.hub, 'windows', {**self.request, 'node_id': 'other'})
         self.assertEqual(error.exception.status, 403)
 
+    def test_dormant_host_overrides_recent_worker_heartbeat_and_stale_ready_receipt(self):
+        snapshot = self.hub.set_compute_policy({'node_id': 'windows', 'policy': {**self.policy, 'mode': 'available'}})
+        self.assertIsNotNone(snapshot['policy'])
+        self.sync({'runtime': {'state': 'dormant'}})
+        view = self.node()
+        self.assertTrue(view['online'])
+        self.assertFalse(view['worker_online'])
+        self.assertFalse(view['snapshot']['availability']['available'])
+        job = self.hub.submit({'spec': SPEC, 'request_id': 'dormant-host'})['ids'][0]
+        self.assertIsNone(self.hub.job(job)['node_id'])
+        self.sync({'runtime': {'state': 'ready'}})
+        self.hub.sync('windows', {'node_id': 'windows', 'snapshot': self.snapshot, 'reports': []})
+        self.assertEqual(self.hub.job(job)['node_id'], 'windows')
+
+    def test_explicit_activation_has_its_own_ack_even_when_admissions_are_already_allowed(self):
+        current = self.hub.set_compute_policy({'node_id': 'windows', 'policy': {**self.policy, 'mode': 'available'}})['policy']
+        self.assertIsNone(self.sync({'runtime': {'state': 'dormant'}})['desired']['activation_revision'])
+        request = {'node_id': 'windows', 'expected_node_mode': 'run', 'activate_runtime': True, 'policy': current}
+        saved = self.hub.set_compute_policy(request)['policy']
+        revision = saved['revision']
+        self.assertEqual(revision, current['revision'] + 1)
+        self.assertEqual(self.hub.set_compute_policy(request)['policy'], saved)
+        self.assertEqual(self.sync({'runtime': {'state': 'starting', 'activation_ack': revision}})['desired']['activation_revision'], revision)
+        self.assertEqual(self.sync({'runtime': {'state': 'ready', 'activation_ack': revision - 1}})['desired']['activation_revision'], revision)
+        self.assertIsNone(self.sync({'runtime': {'state': 'ready', 'activation_ack': revision}})['desired']['activation_revision'])
+        self.assertEqual(self.hub.set_compute_policy(request)['policy'], saved)
+        self.assertIsNone(self.sync({'runtime': {'state': 'dormant'}})['desired']['activation_revision'])
+
+    def test_runtime_activation_requires_the_windows_connection_and_preserves_local_hold(self):
+        request = {'node_id': 'windows', 'expected_node_mode': 'run', 'activate_runtime': True,
+                   'policy': {**self.policy, 'mode': 'available'}}
+        with self.assertRaises(APIError):
+            self.hub.set_compute_policy(request)
+        self.sync({'runtime': {'state': 'held'}})
+        with self.assertRaises(APIError):
+            self.hub.set_compute_policy(request)
+        self.assertEqual(self.sync()['desired']['mode'], 'release')
+
     def test_host_registration_before_first_worker_snapshot_is_safe(self):
         self.hub.add_node('new-windows')
         host_control.sync(self.hub, 'new-windows', {'node_id': 'new-windows', 'host_id': 'b' * 32})

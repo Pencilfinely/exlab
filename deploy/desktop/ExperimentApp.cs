@@ -862,12 +862,16 @@ namespace ExperimentManagerDesktop {
                     if(hostControl.Linked)await Task.Run(()=>hostControl.Sync());
                     return;
                 }
-                if(!hostControl.Linked||hostControl.Distribution!=SelectedDistribution) {
-                    if(deactivated||busy)return;
-                    string[] running=DesktopRuntime.RunningDistributions(await Task.Run(()=>App.RunWithTimeout(15000,"wsl.exe","--list","--running","--quiet")));
-                    if(!Array.Exists(running,name=>name.Equals(SelectedDistribution,StringComparison.OrdinalIgnoreCase)))return;
-                    hostControl.Connect(await WorkerCommand("host-info"),SelectedDistribution);
+                if(!busy&&!hostLoop.Applying) {
+                    bool running=await DesktopHostControl.DistributionRunning(SelectedDistribution);
+                    if(!hostControl.Linked||hostControl.Distribution!=SelectedDistribution) {
+                        if(deactivated||!running)return;
+                        hostControl.Connect(await WorkerCommand("host-info"),SelectedDistribution);
+                    }
+                    if(App.Flag(settings,"host_local_hold"))hostControl.ObserveRuntime("held");
+                    else if(deactivated||!running)hostControl.ObserveRuntime("dormant");
                 }
+                if(!hostControl.Linked||hostControl.Distribution!=SelectedDistribution)return;
                 await hostLoop.Tick(()=>Task.Run(()=>hostControl.Sync()),ApplyHostControl,()=>!busy&&!exiting,
                     ex=>App.ClientError("host_operation_failed",ex));
             } catch(Exception ex) {
@@ -876,6 +880,7 @@ namespace ExperimentManagerDesktop {
         }
         async Task ApplyHostControl(Dictionary<string,object> desired) {
             string intent=App.Text(desired,"intent"),mode=App.Text(desired,"mode");
+            long activation=DesktopHostControl.Activation(desired);
             try {
                 if(mode=="release"&&App.Text(desired,"source")=="center") {
                     // This read-only Windows check cannot start WSL. It also
@@ -886,6 +891,7 @@ namespace ExperimentManagerDesktop {
                         settings["host_managed_release"]=!App.Flag(settings,"host_local_hold");ReleaseWorkerHold();
                         settings["release_detail"]="Docker / WSL 已关闭，内存已释放；Windows 控制连接保持在线，可从中控恢复。";
                         App.SaveSettings(settings);
+                        hostControl.ObserveRuntime(App.Flag(settings,"host_local_hold")?"held":"dormant");
                         hostControl.Observe(intent,"released",App.Text(settings,"release_detail"),new Dictionary<string,object>{
                             {"agents_stopped",true},{"docker_stopped",true},{"wsl_stopped",true},{"resources_released",true}});
                         await Task.Run(()=>hostControl.Sync());return;
@@ -907,27 +913,31 @@ namespace ExperimentManagerDesktop {
                         settings["resources_released"]=App.Flag(state,"resources_released");settings["release_detail"]=detail;
                         if(App.Flag(state,"resources_released"))hostReleaseRetry.Completed();else hostReleaseRetry.Failed(DateTime.UtcNow);
                         App.SaveSettings(settings);
+                        hostControl.ObserveRuntime(App.Flag(settings,"host_local_hold")?"held":"dormant");
                         hostControl.Observe(intent,App.Flag(state,"resources_released")?"released":"blocked",detail,state);
                         await Task.Run(()=>hostControl.Sync());DisplayInactive();
                     } finally {busy=false;}
-                } else if(mode=="available"&&App.Flag(settings,"host_managed_release")) {
+                } else if(DesktopHostControl.ShouldActivate(desired,App.Flag(settings,"host_local_hold"),App.Flag(settings,"host_managed_release"))) {
                     if(!hostRestoreRetry.Ready(intent,DateTime.UtcNow))return;
                     if(App.Flag(desired,"require_ac")&&SystemInformation.PowerStatus.PowerLineStatus!=PowerLineStatus.Online) {
                         hostRestoreRetry.Failed(DateTime.UtcNow);
                         hostControl.Observe(intent,"blocked","仍要求接通电源；Docker / WSL 保持关闭。 ");
                         await Task.Run(()=>hostControl.Sync());return;
                     }
+                    hostControl.ObserveRuntime("starting");
                     hostControl.Observe(intent,"restarting","中控已恢复接单，Windows 正在恢复 Docker / WSL 和原节点。");
                     App.ClientTrace("host_restore_started");
-                    await Task.Run(()=>hostControl.Sync());bool restarted=await StartWorkerAsync(true);
+                    await Task.Run(()=>hostControl.Sync());bool restarted=await StartWorkerAsync(true,activation);
                     if(restarted) {
                         hostRestoreRetry.Completed();
                         settings["host_managed_release"]=false;App.SaveSettings(settings);
+                        hostControl.ObserveRuntime("ready",activation);
                         hostControl.Observe(intent,"retained","运行环境已恢复；实验执行状态由 Worker 继续回报。");
                         await Task.Run(()=>hostControl.Sync());
                         App.ClientTrace("host_restore_completed");
                     } else {
                         hostRestoreRetry.Failed(DateTime.UtcNow);
+                        hostControl.ObserveRuntime("dormant");
                         hostControl.Observe(intent,"blocked","恢复接单失败："+lastWorkerStartError+"；稍后自动重试。");
                         await Task.Run(()=>hostControl.Sync());
                         App.ClientTrace("host_restore_failed",lastWorkerStartError);
@@ -1004,10 +1014,17 @@ namespace ExperimentManagerDesktop {
                 return;
             }
             if(busy||hostLoop.Applying)return;if(deactivated){DisplayInactive();return;}
-            await Execute(async()=>{var result=App.Worker?await WorkerCommand("status"):await Controller("controller-status");Display(result);if(App.Worker&&workerTabs!=null&&workerTabs.SelectedIndex==2)await ReadWorkerLogs();});
+            await Execute(async()=>{
+                if(App.Worker&&(distro.SelectedItem==null||!await DesktopHostControl.DistributionRunning(SelectedDistribution))) {
+                    hostControl.ObserveRuntime("dormant");
+                    SetWorkerSummary("算力未启用。点击“启用算力”或从 Center 启动。");return;
+                }
+                var result=App.Worker?await WorkerCommand("status"):await Controller("controller-status");
+                Display(result);if(App.Worker&&workerTabs!=null&&workerTabs.SelectedIndex==2)await ReadWorkerLogs();
+            });
         }
         async void StartWorker(){if(WorkerBoot.Managed){WorkerBoot.Request("available");WorkerBoot.EnsureHost();RefreshState();return;}if(hostLoop.Applying||busy){summary.Text="当前操作尚未完成。若主控仍要求释放资源，请先在主控将此节点恢复为允许接单。\n"+(hostControl.Report==null?"":App.Text(hostControl.Report,"detail"));return;}await StartWorkerAsync(false);}
-        async Task<bool> StartWorkerAsync(bool automatic){
+        async Task<bool> StartWorkerAsync(bool automatic,long activation=0){
             if(WorkerMigration.Running){summary.Text=WorkerMigration.Status;return false;}
             if(WorkerMigration.Pending){summary.Text="迁移后台已退出，请打开开机启动向导恢复或完成交接。";return false;}
             if(WorkerBoot.Managed){WorkerBoot.EnsureHost();RefreshState();return false;}
@@ -1018,7 +1035,9 @@ namespace ExperimentManagerDesktop {
                     if(hostControl.Linked) {
                         Dictionary<string,object> desired=null;
                         try {desired=await Task.Run(()=>hostControl.Sync());}
-                        catch(System.Net.WebException ex){App.ClientTrace("activation_policy_unreachable",ex.Message);}
+                        catch(System.Net.WebException ex){if(activation>0)throw;App.ClientTrace("activation_policy_unreachable",ex.Message);}
+                        if(activation>0&&DesktopHostControl.Activation(desired)!=activation)
+                            throw new IOException("Center 的启用请求已变化，等待最新指令。");
                         if(desired!=null&&App.Text(desired,"mode")=="release"&&App.Text(desired,"source")=="center")
                             throw new IOException("主控仍要求此节点停止实验并释放资源。请先在主控恢复为“允许接单”，再启用算力。");
                     }
@@ -1032,6 +1051,7 @@ namespace ExperimentManagerDesktop {
                     Display(state);
                     var ready=await DesktopRuntime.WaitForWorkerReady(()=>WorkerCommand("status"),Display);
                     hostControl.Connect(await WorkerCommand("host-info"),SelectedDistribution);
+                    hostControl.ObserveRuntime("ready",activation);
                     deactivated=false;settings["deactivated"]=false;settings["resources_released"]=false;
                     settings["release_detail"]="算力已启用，原节点已连接管理端。";lastWorkerStartError="";
                     if(!automatic){settings["host_managed_release"]=false;settings["host_local_hold"]=false;}
@@ -1149,6 +1169,10 @@ namespace ExperimentManagerDesktop {
             if(App.Worker&&hostControl!=null&&hostControl.Linked&&App.Text(value,"node_id").Length>0&&App.Text(value,"node_id")!=hostControl.NodeId)
                 hostControl.Disconnect();
             string state=App.Text(value,"status");
+            if(App.Worker&&hostControl!=null&&!hostLoop.Applying) {
+                if(state=="stopped")hostControl.ObserveRuntime(App.Flag(settings,"host_local_hold")?"held":"dormant");
+                else if(App.Flag(value,"running")&&(state=="online"||state=="offline"))hostControl.ObserveRuntime("ready");
+            }
             string stateLabel=state=="shutting_down"?"正在保存并停止实验":state=="exit_failed"?"退出未完成":state=="online"?"已连接":state=="offline"?"主控离线":state=="unresponsive"?"主控连接异常":state=="port_conflict"?"主控端口冲突":state=="preparing"?"准备中":state=="starting"?"启动中":state=="stopped"?"已停止":state=="running"?"运行中":state=="failed"?"启动失败":state;
             string displayText=App.Text(value,"node_id",App.Worker?"算力客户端":"实验台")+" · "+stateLabel+"\n"+App.Text(value,"detail");
             object agentRaw;var agent=value.TryGetValue("controller_agent",out agentRaw)?agentRaw as Dictionary<string,object>:null;

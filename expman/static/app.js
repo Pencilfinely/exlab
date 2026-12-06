@@ -362,7 +362,7 @@ function renderOverview(){
   for(const worker of (state.nodes||[]).slice(0,5)){
     const row=node('div',undefined,'list-row'),label=node('div');label.append(node('strong',worker.display_name||worker.id));
     const gpus=worker.snapshot?.gpus||[];label.append(node('small',gpus.length?gpus.map(g=>g.name.replace(/^NVIDIA (GeForce )?/, '')).join(' / '):'等待设备信息'));
-    const online=Date.now()/1000-worker.last_seen<45;row.append(label,node('span',globalThis.ExLabCompute?ExLabCompute.nodeState(worker).label:online?(worker.mode==='drain'?'暂停接单':'在线'):'离线','badge '+(online?'succeeded':'')));$('overview-workers').append(row);
+    const online=worker.online??(Date.now()/1000-worker.last_seen<45);row.append(label,node('span',globalThis.ExLabCompute?ExLabCompute.nodeState(worker).label:online?(worker.mode==='drain'?'暂停接单':'在线'):'离线','badge '+(online?'succeeded':'')));$('overview-workers').append(row);
   }
   if(!$('overview-workers').children.length)$('overview-workers').append(node('p','还没有算力机。添加一台机器，开始准备实验。','muted'));
   $('recent-jobs').replaceChildren();

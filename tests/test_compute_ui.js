@@ -69,6 +69,22 @@ async function main(){
   worker.snapshot.availability=desired;worker.online=false;assert.equal(compute.nodeState(worker).label,'离线 · 当前执行状态未知');
   worker.online=true;worker.compute_policy.revision=9;assert.equal(compute.nodeState(worker).label,'策略待 Worker 接收');
   console.log('PASS policy ACK, stale receipt, blocked stop and offline nodes never masquerade as released');
+  const available={mode:'available',revision:0,source:'center',until:null,reason:'可提供算力'};
+  const dormant={id:'main5070ti',mode:'run',online:true,worker_online:false,snapshot:{
+    runtime_host:'windows',availability:available,compute_control:{phase:'available',policy:{...available}},
+    host_control:{online:true,runtime:{state:'dormant'}}}};
+  assert.equal(compute.nodeState(dormant).label,'在线 · 资源未启用');
+  calls=[];const card=node('div');compute.renderNode(card,dormant,ctx);
+  card.all().find(x=>x.textContent==='启用资源并接单').onclick();
+  await body.children.at(-1).children[0].onsubmit(event);
+  assert.equal(calls[0][0],'/api/compute-policy');
+  assert.equal(calls[0][1].activate_runtime,true);
+  assert.equal(calls[0][1].policy.mode,'available');
+  dormant.snapshot.host_control.activation_pending=true;
+  assert.equal(compute.nodeState(dormant).label,'等待 Windows 启用资源');
+  dormant.snapshot.host_control.runtime.state='starting';
+  assert.equal(compute.nodeState(dormant).label,'正在恢复运行环境');
+  console.log('PASS cold Windows host ignores stale availability and sends a separate activation request');
   const modern={id:'70ti',mode:'drain',compute_policy:original,snapshot:{capabilities:['dynamic-compute-v1','compute-control-v2']}};
   calls=[];const stopForm=compute.pauseEditor(modern,ctx).children[0],stopSelect=stopForm.all().find(x=>x.dataset.pauseMode==='stop');
   assert.equal(calls.length,0);assert.equal(stopForm.all().filter(x=>x.type==='radio').length,3);stopSelect.onchange();
