@@ -32,6 +32,20 @@ async function main(){
   const policy=calls[1][1].policy;assert.equal(policy.revision,7);assert.equal(policy.mode,'release');assert.equal(policy.require_ac,true);assert.equal(policy.reliability,.8);assert.deepEqual(policy.maintenance,original.maintenance);assert.deepEqual(policy.risk_windows,original.risk_windows);assert.ok(policy.until>Date.now()/1000+7000);
   assert.equal(original.mode,'available');
   console.log('PASS release preview preserves restrictions, maintenance, risk and identical retry revisions');
+  const job={id:'a',generation:1,state:'running',node_id:'n',spec:{project_bundle_id:'bundle'},
+    recovery:{can_rebind:true,fallback_seconds:1800,last_seen:20},time:100};
+  compute.renderExecution(job,ctx);
+  const panel=$('execution-control-panel'),editor=panel.all().find(x=>x.tagName==='FORM');
+  const [seconds,project]=editor.all().filter(x=>x.tagName==='INPUT');
+  seconds.value=900;project.checked=true;
+  compute.renderExecution({...job,time:105},ctx);
+  assert.equal(panel.all().find(x=>x.tagName==='FORM'),editor);
+  await editor.onsubmit(event);
+  assert.deepEqual(calls.at(-1),['/api/execution/fallback',{job_id:'a',generation:1,seconds:900,project:true}]);
+  compute.renderExecution({...job,id:'b'},ctx);
+  assert.notEqual(panel.all().find(x=>x.tagName==='FORM'),editor);
+  assert.equal(panel.all().find(x=>x.type==='checkbox').checked,false);
+  console.log('PASS live polling preserves edits and switching jobs clears them');
   const planning=node('div');compute.renderPlanning(planning,{expected_seconds:0,deadline:null,migrate:false},node);
   assert.deepEqual(plain(compute.readPlanning(planning)),{expected_seconds:0,deadline:null,migrate:false});
   const untouched=node('div');compute.renderPlanning(untouched,undefined,node);assert.equal(compute.readPlanning(untouched),undefined);

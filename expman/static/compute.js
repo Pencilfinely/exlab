@@ -203,8 +203,14 @@
     dialog.append(form);document.body.append(dialog);dialog.addEventListener('close',()=>dialog.remove());dialog.showModal();
   }
   function renderExecution(job,ctx){
-    const {node,$,api,notify,refresh,workers}=ctx;let panel=$('execution-control-panel');
-    if(!panel){panel=node('section');panel.id='execution-control-panel';$('detail-state').after(panel);}
+    const {node,$,api,notify,refresh,workers}=ctx;let root=$('execution-control-panel');
+    if(!root){root=node('section');root.id='execution-control-panel';$('detail-state').after(root);}
+    // Refresh live observations without detaching the form or stealing keyboard focus.
+    if(!root.live){root.live=node('div');root.editor=node('div');root.append(root.live,root.editor);}
+    const panel=root.live,editor=root.editor;
+    const key=job.recovery?.can_rebind?JSON.stringify([job.id,job.generation,job.recovery.fallback_seconds,job.recovery.project_fallback_seconds]):null;
+    const rebuild=key!==editor.savedKey;
+    if(rebuild){editor.replaceChildren();editor.savedKey=key;}
     panel.replaceChildren(node('h3','执行状态与续训'));const state=job.execution_state;
     panel.append(node('p',`执行代次 ${job.generation||1} · ${state?.stopped_confirmed?'已确认进程停止':state?.ever_started?'已开始执行':'尚未确认执行状态'}`));
     const checkpoint=state?.checkpoint,backedUp=(job.execution_checkpoints||[]).find(x=>x.manifest.sha256===checkpoint?.sha256&&x.attempt===job.attempt);
@@ -216,7 +222,15 @@
       const disconnected=recovery.last_seen&&job.time-recovery.last_seen>45;
       if(disconnected)panel.append(node('p','原节点最后心跳 '+new Date(recovery.last_seen*1000).toLocaleString(),'compute-constraint'));
       if(recovery.restart_after_reboot)panel.append(node('p','节点重启并确认训练中断后，自动从头重跑。','muted'));
-      if(recovery.can_rebind){
+      if(recovery.fallback_seconds){
+        panel.append(node('p','已允许故障换机 · 无租约宽限 '+recovery.fallback_seconds+' 秒','resource-sync'));
+        if(disconnected&&!lease&&['assigned','preparing','ready','running','stopping'].includes(job.state)
+            &&(!['stop','cancel'].includes(job.action)||job.handoff?.status==='requested')){
+          const left=Math.ceil(recovery.last_seen+recovery.fallback_seconds-job.time);
+          panel.append(node('p',left>0?'距离换机检查约 '+left+' 秒':'已到换机时间，等待符合条件的备用节点或原机恢复。','muted'));
+        }
+      }
+      if(recovery.can_rebind&&rebuild){
         const enabled=!!recovery.fallback_seconds;
         const form=node('form'),fields=node('div',undefined,'form-grid');
         form.append(node('h4','允许换节点、换显卡重跑'),fields);
@@ -230,10 +244,20 @@
           form.append(node('p',recovery.project_fallback_seconds?'新任务默认允许换机 · 无租约宽限 '+recovery.project_fallback_seconds+' 秒':'新任务默认保留设备限制','muted'));
         }
         const save=node('button',enabled?'已开启 · 保存时间':'允许换机并开启','subtle');form.append(save);
-        const update=async value=>{save.disabled=true;try{await api('/api/execution/fallback',{job_id:job.id,generation:job.generation,seconds:value,project:project.checked});notify('容灾设置已保存');await refresh();}catch(error){notify(error.message);}finally{save.disabled=false;}};
-        form.onsubmit=event=>{event.preventDefault();if(form.reportValidity())update(Number(seconds.value));};
-        if(enabled||recovery.project_fallback_seconds){const off=node('button','关闭换机','subtle');off.type='button';off.onclick=()=>update(null);form.append(off);}
-        panel.append(form);
+        let off;
+        const update=async value=>{
+          if(save.disabled||editor.savedKey!==key)return;
+          save.disabled=true;if(off)off.disabled=true;
+          try{
+            await api('/api/execution/fallback',{job_id:job.id,generation:job.generation,seconds:value,project:project.checked});
+            notify('容灾设置已保存');
+            if(editor.savedKey===key){editor.savedKey=undefined;await refresh();}
+          }catch(error){notify(error.message);}
+          finally{save.disabled=false;if(off)off.disabled=false;}
+        };
+        form.onsubmit=event=>{event.preventDefault();if(form.reportValidity())return update(Number(seconds.value));};
+        if(enabled||recovery.project_fallback_seconds){off=node('button','关闭换机','subtle');off.type='button';off.onclick=()=>update(null);form.append(off);}
+        editor.append(form);
       }
       const policy=job.spec.planning||{};
       const mode=policy.restart_on_loss?'到期后从头重跑':'到期后使用已校验检查点';
