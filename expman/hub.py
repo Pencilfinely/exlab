@@ -29,7 +29,7 @@ import zipfile
 
 from . import __version__
 from .common import atomic_json, expand_grid, now, read_json, safe_child, sha256_file, validate_task
-from .scheduler import choose_assignment
+from .scheduler import choose_assignment, recovery_restrictions
 from .matrix import MatrixHubMixin, initialize as initialize_matrices
 from .record_tags import RecordTagsHubMixin, initialize as initialize_record_tags
 from .mobile import MobileHubMixin, initialize as initialize_mobile
@@ -37,7 +37,7 @@ from .centers import CenterHubMixin, initialize as initialize_centers, open_remo
 from .node_policy import (NodePolicyHubMixin, initialize as initialize_node_policies,
                           validate_snapshot as validate_policy_snapshot, CAPABILITY as NODE_POLICY_CAPABILITY)
 from .result_hub import ResultHubMixin, initialize as initialize_results
-from . import result_protocol
+from . import execution_lease, result_protocol
 from . import host_control, node_catalog
 from .compute_policy import (ComputePolicyHubMixin, initialize as initialize_compute, apply as apply_compute,
                              validate_snapshot as validate_compute_snapshot)
@@ -608,6 +608,7 @@ class Hub(ExecutionControlHubMixin, ComputePolicyHubMixin, ResultHubMixin, Matri
                 job_id = uuid.uuid4().hex
                 ids.append(job_id)
                 self.db.execute("INSERT INTO jobs(id,spec,state,created,updated) VALUES (?,?,?,?,?)", (job_id, _json(item), "queued", timestamp, timestamp))
+                self._inherit_fallback(job_id, item)
                 self._set_record_tags("job", job_id, tag_ids)
                 self._event(job_id, "submitted", {"request_id": request_id})
             self.db.execute("INSERT INTO submissions VALUES (?,?,?)", (request_id, fingerprint, _json(ids)))
@@ -689,7 +690,8 @@ class Hub(ExecutionControlHubMixin, ComputePolicyHubMixin, ResultHubMixin, Matri
 
     def _assign(self):
         self._expire_leases()
-        if (not self.db.execute("SELECT 1 FROM job_summaries j LEFT JOIN execution_queue_controls c ON c.job_id=j.id "
+        offline = self._offline_fallbacks()
+        if (not offline and not self.db.execute("SELECT 1 FROM job_summaries j LEFT JOIN execution_queue_controls c ON c.job_id=j.id "
                                 "WHERE j.state='queued' AND j.node_id IS NULL AND COALESCE(c.hold,0)=0 LIMIT 1").fetchone()
                 and not self.db.execute("SELECT 1 FROM execution_handoffs WHERE status IN "
                                         "('requested','waiting_checkpoint','waiting_capacity') LIMIT 1").fetchone()):
@@ -709,7 +711,7 @@ class Hub(ExecutionControlHubMixin, ComputePolicyHubMixin, ResultHubMixin, Matri
             row["spec"] = self.db.execute("SELECT spec FROM jobs WHERE id=?", (row["id"],)).fetchone()[0]
         pending.sort(key=lambda row: (-(row["queue_priority"] if row["queue_priority"] is not None else json.loads(row["spec"])["priority"]) - min(20, (now() - row["created"]) / 3600),
                                      json.loads(row["spec"]).get("planning", {}).get("deadline") or float("inf"), row["created"], row["id"]))
-        self._maintain_handoffs(scheduling_nodes, counts)
+        self._maintain_handoffs(scheduling_nodes, counts, offline)
         for row in pending:
             spec = json.loads(row["spec"])
             nodes = scheduling_nodes()
@@ -717,6 +719,7 @@ class Hub(ExecutionControlHubMixin, ComputePolicyHubMixin, ResultHubMixin, Matri
             if assignment is None:
                 continue
             node_id = assignment["node_id"]
+            self._protect_assignment(self._fallback(row["id"]), assignment, nodes)
             self.db.execute("UPDATE jobs SET node_id=?,spec=?,state='assigned',updated=? WHERE id=?", (node_id, _json(assignment["spec"]), now(), row["id"]))
             self._record_execution_owner(row["id"], node_id)
             counts[node_id] = counts.get(node_id, 0) + 1
@@ -862,6 +865,13 @@ class Hub(ExecutionControlHubMixin, ComputePolicyHubMixin, ResultHubMixin, Matri
                         if spec.get("resume_supported") is not False and not self._project_is_deleted(spec):
                             # Persist permission for the next attempt with the interruption and its ACK.
                             self._issue_command(self._find_job(row["id"]), "resume", reason="node_reboot")
+                    elif (state == "interrupted" and row["state"] not in TERMINAL and not leased
+                          and execution and execution["stopped_confirmed"] and command_ack == row["command_id"]
+                          and row["action"] not in ("stop", "cancel")
+                          and (report.get("reboot_interrupted") is True or detail in (
+                              "节点重启后训练中断，算法未配置续训入口",
+                              "节点重启后训练中断，缺少校验通过的本地检查点"))):
+                        self._recover_reboot(self._find_job(row["id"]))
                 else:
                     # Consume stale state too, preventing an endless resend loop.
                     self.db.execute("UPDATE jobs SET seq=? WHERE id=?", (seq, row["id"]))
@@ -877,9 +887,15 @@ class Hub(ExecutionControlHubMixin, ComputePolicyHubMixin, ResultHubMixin, Matri
             for owned in self.db.execute(f"SELECT id FROM job_summaries WHERE node_id=? AND {PENDING_SQL} ORDER BY created,id", (node_id,)).fetchall():
                 row = self._find_job(owned["id"])
                 spec = json.loads(row["spec"])
-                seconds = spec.get("planning", {}).get("lease_seconds")
-                if seconds and "docker-execution-lease-v1" not in snapshot.get("capabilities", []):
+                planning = spec.get("planning", {})
+                seconds = planning.get("lease_seconds")
+                capabilities = snapshot.get("capabilities", [])
+                if seconds and execution_lease.CAPABILITY not in capabilities:
                     continue
+                if execution_lease.RESTART_CAPABILITY not in capabilities:
+                    if planning.get("restart_on_loss"):
+                        continue
+                    planning.pop("restart_on_loss", None)
                 jobs.append({"id": row["id"], "spec": spec, "generation": row["generation"],
                              "attempt": max(1, row["attempt"]), "resume_checkpoint": json.loads(row["resume_checkpoint"]) if row["resume_checkpoint"] else None,
                              "timing": json.loads(row["timing"]) if row["timing"] else None,
@@ -1138,6 +1154,23 @@ class Hub(ExecutionControlHubMixin, ComputePolicyHubMixin, ResultHubMixin, Matri
             result["execution_checkpoints"] = [{"attempt": row["attempt"], "generation": row["generation"],
                 "manifest": json.loads(row["manifest"]), "received_at": row["received"]} for row in self.db.execute(
                 "SELECT attempt,generation,manifest,received FROM execution_checkpoint_uploads WHERE job_id=? AND complete=1 ORDER BY received DESC LIMIT 20", (job_id,))]
+            lease = self.db.execute(
+                "SELECT seconds,epoch,deadline,granted,expired FROM execution_leases WHERE job_id=? AND generation=?",
+                (job_id, result["generation"])).fetchone()
+            owner = self.db.execute("SELECT last_seen FROM nodes WHERE id=?", (result["node_id"],)).fetchone()
+            from .execution_control import portable_restart, restartable
+            result["recovery"] = {
+                "restart_after_reboot": restartable(result["spec"]),
+                "can_rebind": portable_restart(result["spec"]) is not None,
+                "fallback_seconds": self._fallback(job_id),
+                "project_fallback_seconds": self._project_fallback(result["spec"]),
+                "restrictions": recovery_restrictions(result["spec"]),
+                "last_seen": owner["last_seen"] if owner else None,
+                "lease": {"seconds": lease["seconds"], "granted": bool(lease["granted"]), "expired": bool(lease["expired"]),
+                          "remaining_seconds": (max(0, math.ceil(lease["deadline"] - time.monotonic()))
+                                                if lease["epoch"] == self.lease_epoch and not lease["expired"] else None)}
+                          if lease else None,
+            }
             self._attach_record_tags([result], "job")
             events = list(self.db.execute("SELECT * FROM events WHERE job_id=? ORDER BY event_id DESC LIMIT 200", (job_id,)))
             result["events"] = [{**dict(row), "data": json.loads(row["data"])} for row in reversed(events)]
@@ -1573,6 +1606,7 @@ def make_server(hub, host="127.0.0.1", port=8765, *, max_request_threads=64):
                           "/api/node-policy": hub.set_node_policy,
                           "/api/compute-policy": hub.set_compute_policy,
                           "/api/execution/handoff": hub.request_handoff,
+                          "/api/execution/fallback": hub.configure_fallback,
                           "/api/planning/queue": hub.set_queue_control,
                           "/api/planning/assist": hub.scheduling_assist,
                           "/api/execution/checkpoints": lambda p: hub.upload_execution_checkpoint(node_id, p),

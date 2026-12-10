@@ -7,6 +7,7 @@ import stat
 from . import common
 
 CAPABILITY = "docker-execution-lease-v1"
+RESTART_CAPABILITY = "docker-execution-restart-v1"
 DEFAULT_SECONDS = 30 * 60
 
 

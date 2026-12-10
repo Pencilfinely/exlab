@@ -168,6 +168,40 @@
       if(delivery.last_error)box.append(node('p','执行资料回传：'+delivery.last_error,'muted'));
     }
   }
+  function recoveryText(recovery){
+    if(!recovery)return '';
+    const effect={checkpoint:'从已校验检查点续训',restart:'由接手节点从头重跑',none:'当前配置不提供自动接管'};
+    const action=effect[recovery.mode];
+    if(!recovery.lease_seconds&&recovery.fallback_seconds)return action+' · 无租约宽限 '+recovery.fallback_seconds+' 秒 · '+(recovery.backup_node_id?'当前可接手：'+recovery.backup_node_id:'当前无可接手节点');
+    if(!recovery.lease_seconds)return action;
+    return action+' · 失联宽限 '+recovery.lease_seconds+' 秒 · '+(recovery.backup_node_id?'当前可接手：'+recovery.backup_node_id:'当前无可接手节点');
+  }
+  function renderRecoveryPreview(container,recovery,node){
+    if(!recovery)return;
+    container.append(node('p',recoveryText(recovery),'resource-sync'));
+    for(const note of recovery.restrictions||[])container.append(node('p',note,'compute-constraint'));
+  }
+  function recoveryDraft(job,ctx){
+    const {node,api,notify,refresh}=ctx,dialog=node('dialog',undefined,'workspace-dialog'),form=node('form');
+    const input=node('textarea');input.rows=14;input.required=true;input.value=JSON.stringify(job.spec,null,2);
+    const label=node('label','重跑配置');label.append(input);
+    const report=node('div'),preview=node('button','检查算力与容灾','subtle'),submit=node('button','从头启动新实验'),close=node('button','关闭','subtle');
+    preview.type='button';close.type='button';close.onclick=()=>dialog.close();
+    let request,previous;
+    function spec(){return JSON.parse(input.value);}
+    preview.onclick=async()=>{report.replaceChildren();preview.disabled=true;try{
+      const previewResult=await api('/api/scheduling/preview',{spec:spec()});
+      renderRecoveryPreview(report,previewResult.allocations?.[0]?.recovery,node);
+    }catch(error){report.append(node('p',error.message,'compute-constraint'));}finally{preview.disabled=false;}};
+    form.onsubmit=async event=>{event.preventDefault();if(submit.disabled)return;submit.disabled=true;
+      try{const payload=spec(),key=JSON.stringify(payload);if(key!==previous){previous=key;request=globalThis.crypto?.randomUUID?.()||Date.now()+'-'+Math.random();}
+        await api('/api/jobs',{spec:payload,request_id:request,tag_ids:(job.tags||[]).map(tag=>tag.id)});
+        dialog.close();notify('新实验已提交，原执行记录保留。');await refresh();
+      }catch(error){report.replaceChildren(node('p',error.message,'compute-constraint'));}finally{submit.disabled=false;}
+    };
+    form.append(node('h2','从头重跑 '+job.spec.name),node('p','请先检查目标节点、显卡 UUID、项目和数据。','muted'),label,report,preview,submit,close);
+    dialog.append(form);document.body.append(dialog);dialog.addEventListener('close',()=>dialog.remove());dialog.showModal();
+  }
   function renderExecution(job,ctx){
     const {node,$,api,notify,refresh,workers}=ctx;let panel=$('execution-control-panel');
     if(!panel){panel=node('section');panel.id='execution-control-panel';$('detail-state').after(panel);}
@@ -177,7 +211,44 @@
     panel.append(node('p',checkpoint?`检查点 step ${checkpoint.step} · ${(checkpoint.size/1048576).toFixed(1)} MiB · ${backedUp?'已在中心校验备份':'等待独立传输'}`:'尚无可用续训检查点','muted'));
     const status={requested:'等待原节点保存并停止',waiting_checkpoint:'等待完整续训入口和已备份检查点',waiting_capacity:'原进程已停止，等待兼容节点接手',assigned:'已交接至目标节点',finished:'实验已结束',canceled:'交接已取消'};
     if(job.handoff)panel.append(node('p',status[job.handoff.status]||job.handoff.status));
-    panel.append(node('p','此处用于调度、交接和续训；最终结果由下方结果回传独立记录。','muted'));
+    const recovery=job.recovery,lease=recovery?.lease;
+    if(recovery){
+      const disconnected=recovery.last_seen&&job.time-recovery.last_seen>45;
+      if(disconnected)panel.append(node('p','原节点最后心跳 '+new Date(recovery.last_seen*1000).toLocaleString(),'compute-constraint'));
+      if(recovery.restart_after_reboot)panel.append(node('p','节点重启并确认训练中断后，自动从头重跑。','muted'));
+      if(recovery.can_rebind){
+        const enabled=!!recovery.fallback_seconds;
+        const form=node('form'),fields=node('div',undefined,'form-grid');
+        form.append(node('h4','允许换节点、换显卡重跑'),fields);
+        const seconds=field(node,fields,'无租约时失联多久接管（秒）',recovery.fallback_seconds||1800,'number');
+        seconds.min=30;seconds.max=86400;seconds.required=true;
+        form.append(node('p','故障或释放资源后交接时允许更换机器和显卡。有租约时等待租约到期。无租约时旧机器可能继续计算到重连，旧代次回报按历史尝试保留。','muted'));
+        const project=node('input');project.type='checkbox';
+        if(job.spec.project_bundle_id){
+          const label=node('label',undefined,'checkbox-label');
+          label.append(project,node('span','同时修改此项目版本后续新任务的默认设置'));form.append(label);
+          form.append(node('p',recovery.project_fallback_seconds?'新任务默认允许换机 · 无租约宽限 '+recovery.project_fallback_seconds+' 秒':'新任务默认保留设备限制','muted'));
+        }
+        const save=node('button',enabled?'已开启 · 保存时间':'允许换机并开启','subtle');form.append(save);
+        const update=async value=>{save.disabled=true;try{await api('/api/execution/fallback',{job_id:job.id,generation:job.generation,seconds:value,project:project.checked});notify('容灾设置已保存');await refresh();}catch(error){notify(error.message);}finally{save.disabled=false;}};
+        form.onsubmit=event=>{event.preventDefault();if(form.reportValidity())update(Number(seconds.value));};
+        if(enabled||recovery.project_fallback_seconds){const off=node('button','关闭换机','subtle');off.type='button';off.onclick=()=>update(null);form.append(off);}
+        panel.append(form);
+      }
+      const policy=job.spec.planning||{};
+      const mode=policy.restart_on_loss?'到期后从头重跑':'到期后使用已校验检查点';
+      const leaseText=lease?(lease.expired?'执行租约已到期':lease.granted?mode+' · 宽限 '+lease.seconds+' 秒':'已分配租约，等待启动许可'):'当前执行未签发容灾租约';
+      panel.append(node('p',leaseText,'resource-sync'));
+      if(disconnected&&lease?.remaining_seconds!=null&&!lease.expired)
+        panel.append(node('p','距离接管检查约 '+lease.remaining_seconds+' 秒','muted'));
+      if(disconnected&&['stop','cancel'].includes(job.action)&&job.command_id>job.command_ack)
+        panel.append(node('p','停止指令已登记，等待原节点确认','muted'));
+      if(!recovery.fallback_seconds)for(const note of recovery.restrictions||[])panel.append(node('p',note,'compute-constraint'));
+      if((state?.stopped_confirmed||lease?.expired)&&['failed','interrupted','paused','canceled'].includes(job.state)
+          &&!['requested','waiting_capacity'].includes(job.handoff?.status)){
+        const rerun=node('button','准备从头重跑…','subtle');rerun.onclick=()=>recoveryDraft(job,ctx);panel.append(rerun);
+      }
+    }
     if(job.state==='queued'&&!job.node_id){
       const controls=job.queue_control||{priority:job.spec.priority,hold:false,revision:0},form=node('form'),fields=node('div',undefined,'form-grid');form.append(fields);
       const priority=field(node,fields,'队列优先级',controls.priority,'number');priority.min=-100;priority.max=100;priority.step=1;
@@ -186,30 +257,47 @@
       form.onsubmit=async event=>{event.preventDefault();if(save.disabled||!form.reportValidity())return;save.disabled=true;try{const result=await api('/api/planning/queue',{job_id:job.id,priority:Number(priority.value),hold:hold.checked,revision});revision=result.revision;notify('排队策略已保存。');await refresh();}catch(error){notify(error.message);save.disabled=false;}};panel.append(form);
     }
     const owner=(workers||[]).find(x=>x.id===job.node_id),capable=(owner?.snapshot?.capabilities||[]).includes('execution-state-v1');
-    if(capable&&job.spec.result_delivery?.mode==='lightweight'&&job.spec.planning?.migrate!==false&&!['succeeded','canceled'].includes(job.state)){
-      const target=select(node,panel,'接手节点',[['','自动选择其他兼容节点'],...(workers||[]).filter(x=>x.id!==job.node_id).map(x=>[x.id,x.display_name||x.id])],'');
+    const scheduling=job.spec.scheduling||{},choices=(workers||[]).filter(worker=>worker.id!==job.node_id
+      &&(!scheduling.node_ids?.length||scheduling.node_ids.includes(worker.id))
+      &&(!scheduling.gpu_uuids?.length||(worker.snapshot?.gpus||[]).some(gpu=>scheduling.gpu_uuids.includes(gpu.uuid))));
+    if(capable&&choices.length&&job.spec.result_delivery?.mode==='lightweight'&&job.spec.planning?.migrate!==false
+        &&(!state?.ever_started||job.spec.resume_supported===true||job.spec.backend==='demo')&&!['succeeded','canceled'].includes(job.state)){
+      const target=select(node,panel,'接手节点',[['','自动选择其他兼容节点'],...choices.map(x=>[x.id,x.display_name||x.id])],'');
       const button=node('button','保存并交接','subtle');button.disabled=['requested','waiting_checkpoint','waiting_capacity'].includes(job.handoff?.status);
       button.onclick=async()=>{button.disabled=true;try{await api('/api/execution/handoff',{job_id:job.id,generation:job.generation||1,target_node_id:target.value||null});notify('交接请求已保存；等待原节点确认停止并完成检查点传输。');await refresh();}catch(error){notify(error.message);button.disabled=false;}};panel.append(button);
     }
   }
-  function renderPlanning(container,planning,node){
-    const details=node('details');details.append(node('summary','运行时间与交接策略'));const fields=node('div',undefined,'form-grid');details.append(fields);
+  function renderPlanning(container,planning,node,spec){
+    const details=node('details');details.open=true;details.append(node('summary','故障转移与运行时间'));const fields=node('div',undefined,'form-grid');details.append(fields);
     const expected=field(node,fields,'预计运行分钟数（可留空）',planning?.expected_seconds!=null?planning.expected_seconds/60:'','number');expected.min=0;expected.step='any';expected.dataset.control='expected';
     const deadline=field(node,fields,'期望完成时间（可留空）',localTime(planning?.deadline),'datetime-local');deadline.dataset.control='deadline';
-    const lease=field(node,fields,'失联停训宽限期（秒，符合条件时默认 1800）',planning?.lease_seconds??'','number');
-    lease.min=30;lease.max=3600;lease.step=1;lease.dataset.control='lease';
-    const label=node('label',undefined,'checkbox-label'),migrate=node('input');migrate.type='checkbox';migrate.checked=planning?.migrate!==false;migrate.dataset.control='migrate';label.append(migrate,node('span','允许停止确认后跨节点接手（需完整续训能力）'));details.append(label);details.planningOriginal=planning?clone(planning):null;details.dataset.planning='true';container.append(details);
+    const lease=field(node,fields,'失联宽限（秒）',planning?.lease_seconds??'','number');
+    lease.min=30;lease.max=3600;lease.step=1;lease.placeholder='1800';lease.dataset.control='lease';
+    const label=node('label',undefined,'checkbox-label'),migrate=node('input');migrate.type='checkbox';migrate.checked=planning?.migrate!==false;migrate.dataset.control='migrate';label.append(migrate,node('span','允许备用节点接管'));details.append(label);
+    if(spec?.backend==='docker'&&spec.result_delivery?.mode==='lightweight'){
+      if(spec.resume_supported===true){
+        details.append(node('p','失联后从 Center 已校验的检查点续训。','muted'));
+      }else{
+        const restart=select(node,details,'无法续训时',[['default','自动 · 符合条件时从头重跑'],['on','从头重跑 · 只分配支持的节点'],['off','等待人工处理']],planning?.restart_on_loss===true?'on':planning?.restart_on_loss===false?'off':'default');
+        restart.dataset.control='restart';
+      }
+    }
+    const status=node('p',undefined,'compute-constraint');status.dataset.recoveryNote='true';details.append(status);
+    details.planningOriginal=planning?clone(planning):null;details.dataset.planning='true';container.append(details);
   }
   function readPlanning(container){
     const details=container.querySelector('[data-planning]');if(!details)return undefined;
     const get=name=>details.querySelector('[data-control="'+name+'"]'),expected=get('expected').value,deadline=get('deadline').value,migrate=get('migrate').checked;
-    const seconds=get('lease').value;
-    if(!expected&&!deadline&&!seconds&&migrate&&!details.planningOriginal)return undefined;
+    const seconds=get('lease').value,restart=get('restart')?.value;
+    if(!expected&&!deadline&&!seconds&&migrate&&(!restart||restart==='default')&&!details.planningOriginal)return undefined;
+    if(restart==='on'&&!migrate)throw new Error('从头重跑需要启用备用节点接管。');
+    if(restart&&restart!=='on'&&seconds)throw new Error('请先选择从头重跑，再设置自定义失联宽限。');
     if(seconds&&(!migrate||!Number.isInteger(Number(seconds))||Number(seconds)<30||Number(seconds)>3600))
       throw new Error('失联接管需允许跨节点接手，宽限期为 30 至 3600 秒的整数。');
     if(expected&&(!Number.isFinite(Number(expected))||Number(expected)<0))throw new Error('预计运行时间应为非负数。');
     const planning={expected_seconds:expected?Number(expected)*60:null,deadline:readTime(get('deadline'),details.planningOriginal?.deadline),migrate};
     if(seconds)planning.lease_seconds=Number(seconds);
+    if(restart&&restart!=='default')planning.restart_on_loss=restart==='on';
     return planning;
   }
   function openAssistant(ctx){
@@ -236,5 +324,5 @@
   function mount(ctx){
     const button=ctx.node('button','AI 规划建议','subtle');button.type='button';button.onclick=()=>openAssistant(ctx);ctx.$('nodes').before(button);
   }
-  root.ExLabCompute={renderNode,renderExecution,renderPlanning,readPlanning,policyEditor,pauseEditor,restrictions,defaults,mount,nodeState};
+  root.ExLabCompute={renderNode,renderExecution,renderPlanning,readPlanning,renderRecoveryPreview,recoveryText,policyEditor,pauseEditor,restrictions,defaults,mount,nodeState};
 })(globalThis);

@@ -1,6 +1,6 @@
 """Mutable execution state and checkpoint transport, separate from final results.
 
-Offline ownership is retained unless the task opted into a container-enforced lease.
+Offline takeover uses a container lease or explicit permission to retire an unleased owner.
 """
 from __future__ import annotations
 
@@ -77,6 +77,10 @@ def initialize(db):
         CREATE TABLE IF NOT EXISTS execution_handoffs (
             job_id TEXT PRIMARY KEY REFERENCES jobs(id), generation INTEGER NOT NULL,
             target_node_id TEXT, reason TEXT NOT NULL, status TEXT NOT NULL, updated REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS project_fallbacks (
+            bundle TEXT PRIMARY KEY, seconds INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS execution_fallbacks (
+            job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, seconds INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS execution_queue_controls (
             job_id TEXT PRIMARY KEY REFERENCES jobs(id), priority INTEGER NOT NULL,
             hold INTEGER NOT NULL, revision INTEGER NOT NULL);
@@ -94,7 +98,132 @@ def initialize(db):
     db.execute("INSERT OR IGNORE INTO execution_owners SELECT id,generation,node_id,1,NULL FROM jobs WHERE node_id IS NOT NULL")
 
 
+REBOOT = "节点重启，已确认停止"
+
+
+def restartable(spec):
+    planning = spec.get("planning", {})
+    command = spec.get("command") or [""]
+    return (spec.get("backend") == "docker" and spec.get("resume_supported") is False
+            and spec.get("result_delivery", {}).get("mode") == "lightweight"
+            and planning.get("restart_on_loss") is not False and planning.get("migrate") is not False
+            and bool(re.fullmatch(r"python(?:3(?:[.]\d+)?)?", command[0].rsplit("/", 1)[-1])))
+
+
+def portable_restart(spec):
+    if not restartable(spec):
+        return None
+    task = copy.deepcopy(spec)
+    pins = task.get("scheduling", {}).get("gpu_uuids", [])
+    expected = task.get("params", {}).pop("expected_gpu", None)
+    if expected is not None and pins != [expected]:
+        return None
+    task["scheduling"] = {"mode": "auto", "node_ids": [], "preferred_node_ids": [], "gpu_uuids": []}
+    if re.search("GPU-[0-9a-f]{8}-", json.dumps([task["command"], task.get("params")]), re.I):
+        return None
+    return task
+
+
+def alternate_assignment(spec, nodes, counts):
+    from .scheduler import select_device
+    task = portable_restart(spec)
+    if task is None:
+        return None
+    choices = []
+    for node in nodes:
+        assignment = choose_assignment(task, [node], counts)
+        if not assignment:
+            continue
+        bound = assignment["spec"]
+        device = select_device(bound, node["snapshot"], [])
+        if not device:
+            continue
+        gpu = device["gpu_uuid"]
+        bound["scheduling"].update(mode="manual", node_ids=[node["id"]], gpu_uuids=[gpu])
+        if "expected_gpu" in spec.get("params", {}):
+            bound["params"]["expected_gpu"] = gpu
+        choices.append((counts.get(node["id"], 0), node["id"], assignment))
+    return min(choices)[2] if choices else None
+
+
 class ExecutionControlHubMixin:
+    def _recover_reboot(self, row):
+        spec = json.loads(row["spec"])
+        if (spec.get("result_delivery", {}).get("mode") != "lightweight" or self._project_is_deleted(spec)
+                or spec.get("planning", {}).get("migrate") is False
+                or not (restartable(spec) or spec.get("resume_supported") is True)):
+            return
+        self._queue_handoff(row, reason=REBOOT)
+
+    def _fallback(self, job_id):
+        row = self.db.execute("SELECT seconds FROM execution_fallbacks WHERE job_id=?", (job_id,)).fetchone()
+        return row[0] if row else None
+
+    def _project_fallback(self, spec):
+        row = self.db.execute("SELECT seconds FROM project_fallbacks WHERE bundle=?",
+                              (spec.get("project_bundle_id"),)).fetchone()
+        return row[0] if row else None
+
+    def _inherit_fallback(self, job_id, spec):
+        seconds = self._project_fallback(spec)
+        if seconds and portable_restart(spec) is not None:
+            self.db.execute("INSERT INTO execution_fallbacks VALUES (?,?)", (job_id, seconds))
+
+    def _protect_assignment(self, seconds, assignment, nodes):
+        from . import execution_lease
+        spec = assignment["spec"]
+        if spec.get("planning", {}).get("lease_seconds") or not seconds:
+            return
+        owner = next(node for node in nodes if node["id"] == assignment["node_id"])
+        caps = owner["snapshot"].get("capabilities", [])
+        if LEASE_CAPABILITY in caps and execution_lease.RESTART_CAPABILITY in caps and restartable(spec):
+            spec["planning"] = dict(spec.get("planning", {}), restart_on_loss=True,
+                                    lease_seconds=execution_lease.DEFAULT_SECONDS)
+
+    def configure_fallback(self, payload):
+        from .hub import APIError, _integer
+        if (not isinstance(payload, dict) or set(payload) - {"job_id", "generation", "seconds", "project"}
+                or not {"job_id", "generation", "seconds"} <= payload.keys() or type(payload.get("project", False)) is not bool):
+            raise ValueError("Invalid recovery settings")
+        seconds = payload["seconds"]
+        if seconds is not None:
+            seconds = _integer(seconds, "seconds", 30, 86400)
+        with self.transaction():
+            row = self._find_job(payload["job_id"])
+            if row["generation"] != payload["generation"]:
+                raise APIError(409, "执行代次已改变，请刷新")
+            if seconds is None:
+                self.db.execute("DELETE FROM execution_fallbacks WHERE job_id=?", (row["id"],))
+            else:
+                if portable_restart(json.loads(row["spec"])) is None:
+                    raise APIError(409, "此任务无法自动改绑显卡")
+                self.db.execute("INSERT OR REPLACE INTO execution_fallbacks VALUES (?,?)", (row["id"], seconds))
+            if payload.get("project"):
+                bundle = json.loads(row["spec"]).get("project_bundle_id")
+                if not bundle:
+                    raise ValueError("任务没有关联项目版本")
+                if seconds is None:
+                    self.db.execute("DELETE FROM project_fallbacks WHERE bundle=?", (bundle,))
+                else:
+                    self.db.execute("INSERT OR REPLACE INTO project_fallbacks VALUES (?,?)", (bundle, seconds))
+            self._event(row["id"], "recovery_configured", {"seconds": seconds, "project": payload.get("project", False)})
+            self._assign()
+            return {"seconds": seconds}
+
+    def _offline_fallbacks(self):
+        # A live lease always takes precedence. Legacy tasks can only be reassigned
+        # without a stop acknowledgement after explicit permission for this job.
+        return self.db.execute("""
+            SELECT j.id FROM execution_fallbacks f JOIN jobs j ON j.id=f.job_id
+            JOIN nodes n ON n.id=j.node_id
+            LEFT JOIN execution_handoffs h ON h.job_id=j.id AND h.generation=j.generation
+            WHERE n.last_seen+f.seconds<=? AND j.state IN ('assigned','preparing','ready','running','stopping')
+            AND (COALESCE(j.action,'') NOT IN ('stop','cancel') OR
+                 (j.action='stop' AND h.status='requested' AND h.target_node_id IS NULL AND h.reason!='手动交接'))
+            AND NOT EXISTS (SELECT 1 FROM execution_leases l WHERE l.job_id=j.id AND l.generation=j.generation)
+            AND json_extract(n.snapshot,'$.capabilities') LIKE '%execution-state-v1%'
+        """, (now(),)).fetchall()
+
     def _arm_lease(self, job_id, generation, attempt, seconds):
         # The guard starts its clock before asking for renewal. The Center
         # grants an extra margin for guard scheduling and container teardown.
@@ -273,7 +402,7 @@ class ExecutionControlHubMixin:
                     (stopping and row["state"] not in ("paused", "interrupted"))):
                 self._queue_handoff(self._find_job(row["id"]), reason=state.get("release") or availability.get("reason", "释放资源"))
 
-    def _maintain_handoffs(self, nodes, counts):
+    def _maintain_handoffs(self, nodes, counts, offline=()):
         pending = self.db.execute("SELECT h.*,j.state AS job_state FROM execution_handoffs h JOIN jobs j ON j.id=h.job_id "
                                   "WHERE h.status IN ('requested','waiting_checkpoint','waiting_capacity')").fetchall()
         for handoff in pending:
@@ -287,25 +416,31 @@ class ExecutionControlHubMixin:
             if row["state"] not in ("paused", "interrupted", "failed") or not (state.get("stopped_confirmed") or fence):
                 continue
             spec, resume = json.loads(row["spec"]), None
-            if fence:
+            reboot = handoff["reason"] == REBOOT
+            fallback = self._fallback(row["id"])
+            if (reboot or fallback) and self._project_is_deleted(spec):
+                continue
+            restarts = bool((fence and spec.get("planning", {}).get("restart_on_loss"))
+                            or ((reboot or fallback) and restartable(spec) and row["state"] != "failed"))
+            if (fence or reboot) and not restarts:
                 saved = self.db.execute("SELECT manifest FROM execution_checkpoint_uploads WHERE job_id=? AND generation<=? "
                                         "AND attempt<=? AND complete=1 ORDER BY generation DESC,attempt DESC,"
                                         "json_extract(manifest,'$.step') DESC,received DESC LIMIT 1",
                                         (row["id"], row["generation"], row["attempt"])).fetchone()
                 manifest = saved[0] if saved else row["resume_checkpoint"]
-                if not manifest and fence["granted"]:
-                    self.db.execute("UPDATE execution_handoffs SET status='waiting_checkpoint',updated=? WHERE job_id=?", (now(), row["id"]))
+                if not manifest and (reboot or fence["granted"]):
+                    self.db.execute("UPDATE execution_handoffs SET status='waiting_checkpoint',updated=? WHERE job_id=? AND status!='waiting_checkpoint'", (now(), row["id"]))
                     continue
                 resume = json.loads(manifest) if manifest else None
-            elif state.get("ever_started"):
+            elif not restarts and state.get("ever_started"):
                 manifest = state.get("checkpoint")
                 if not manifest or (spec.get("resume_supported") is not True and spec["backend"] != "demo"):
-                    self.db.execute("UPDATE execution_handoffs SET status='waiting_checkpoint',updated=? WHERE job_id=?", (now(), row["id"]))
+                    self.db.execute("UPDATE execution_handoffs SET status='waiting_checkpoint',updated=? WHERE job_id=? AND status!='waiting_checkpoint'", (now(), row["id"]))
                     continue
                 received = self.db.execute("SELECT manifest FROM execution_checkpoint_uploads WHERE job_id=? AND attempt=? AND generation=? AND sha256=? AND complete=1",
                     (row["id"], row["attempt"], row["generation"], manifest["sha256"])).fetchone()
                 if not received:
-                    self.db.execute("UPDATE execution_handoffs SET status='waiting_checkpoint',updated=? WHERE job_id=?", (now(), row["id"]))
+                    self.db.execute("UPDATE execution_handoffs SET status='waiting_checkpoint',updated=? WHERE job_id=? AND status!='waiting_checkpoint'", (now(), row["id"]))
                     continue
                 resume = json.loads(received[0])
             if callable(nodes):
@@ -315,7 +450,11 @@ class ExecutionControlHubMixin:
                 destinations = [n for n in destinations if n["id"] == handoff["target_node_id"]]
             elif handoff["reason"] == "手动交接":
                 destinations = [n for n in destinations if n["id"] != row["node_id"]]
-            if fence and not handoff["target_node_id"]:
+            if fallback and restarts and not handoff["target_node_id"]:
+                others = [n for n in destinations if n["id"] != row["node_id"]]
+                original = choose_assignment(spec, destinations, counts)
+                assignment = original if reboot and original else alternate_assignment(spec, others, counts) or original
+            elif fence and not handoff["target_node_id"]:
                 alternatives = [n for n in destinations if n["id"] != row["node_id"]]
                 assignment = choose_assignment(spec, alternatives, counts)
                 if assignment is None:
@@ -324,23 +463,44 @@ class ExecutionControlHubMixin:
             else:
                 assignment = choose_assignment(spec, destinations, counts)
             if not assignment:
-                self.db.execute("UPDATE execution_handoffs SET status='waiting_capacity',updated=? WHERE job_id=?", (now(), row["id"]))
+                self.db.execute("UPDATE execution_handoffs SET status='waiting_capacity',updated=? WHERE job_id=? AND status!='waiting_capacity'", (now(), row["id"]))
                 continue
-            target, generation, attempt = assignment["node_id"], row["generation"] + 1, row["attempt"] + 1
-            self.db.execute("UPDATE execution_owners SET last_attempt=? WHERE job_id=? AND generation=?", (row["attempt"], row["id"], row["generation"]))
-            self.db.execute("UPDATE jobs SET node_id=?,spec=?,state='assigned',generation=?,attempt=?,seq=0,execution_state=NULL,"
-                            "resume_checkpoint=?,action=NULL,command_ack=command_id,resume_after_attempt=NULL,updated=?,detail=? WHERE id=?",
-                            (target, json.dumps(assignment["spec"]), generation, attempt, json.dumps(resume) if resume else None,
-                             now(), ("执行租约到期，正在交接至 " if fence else "已确认原进程停止，正在交接至 ") + target, row["id"]))
-            self._record_execution_owner(row["id"], target, generation, attempt)
-            self.db.execute("UPDATE execution_handoffs SET status='assigned',updated=? WHERE job_id=?", (now(), row["id"]))
-            self._event(row["id"], "ownership_transferred", {"from": row["node_id"], "to": target,
-                "generation": generation, "attempt": attempt, "checkpoint": resume})
-            counts[target] = counts.get(target, 0) + 1
-            from .scheduler import duration_estimate
-            for node in nodes:
-                if node["id"] == target:
-                    node["queued_work_seconds"] = node.get("queued_work_seconds", 0) + duration_estimate(spec, node)
+            detail = "执行租约到期，正在交接至 " if fence else "已确认原进程停止，正在交接至 "
+            self._transfer(row, assignment, resume, restarts, detail, nodes, counts)
+        for item in offline:
+            row = self._find_job(item["id"])
+            spec = json.loads(row["spec"])
+            if spec.get("planning", {}).get("lease_seconds") or self._project_is_deleted(spec):
+                continue
+            if callable(nodes):
+                nodes = nodes()
+            others = [n for n in nodes if n["id"] != row["node_id"]
+                      and CAPABILITY in n["snapshot"].get("capabilities", [])]
+            assignment = alternate_assignment(spec, others, counts)
+            if assignment:
+                self.db.execute("INSERT OR REPLACE INTO execution_handoffs VALUES (?,?,NULL,?,'requested',?)",
+                                (row["id"], row["generation"], "失联超时，允许换卡重跑", now()))
+                self._transfer(row, assignment, None, True, "原节点失联，已撤销旧代次，正在交接至 ", nodes, counts)
+
+    def _transfer(self, row, assignment, resume, restarts, detail, nodes, counts):
+        self._protect_assignment(self._fallback(row["id"]), assignment, nodes)
+        target, generation, attempt = assignment["node_id"], row["generation"] + 1, max(1, row["attempt"]) + 1
+        self.db.execute("UPDATE execution_owners SET last_attempt=? WHERE job_id=? AND generation=?", (max(1, row["attempt"]), row["id"], row["generation"]))
+        self.db.execute("UPDATE jobs SET node_id=?,spec=?,state='assigned',generation=?,attempt=?,seq=0,execution_state=NULL,"
+                        "resume_checkpoint=?,action=NULL,command_ack=command_id,resume_after_attempt=NULL,updated=?,detail=? WHERE id=?",
+                        (target, json.dumps(assignment["spec"]), generation, attempt, json.dumps(resume) if resume else None,
+                         now(), detail + target, row["id"]))
+        if restarts:
+            self.db.execute("UPDATE jobs SET timing=NULL,runtime=NULL,metrics='{}',log_tail='' WHERE id=?", (row["id"],))
+        self._record_execution_owner(row["id"], target, generation, attempt)
+        self.db.execute("UPDATE execution_handoffs SET status='assigned',updated=? WHERE job_id=?", (now(), row["id"]))
+        self._event(row["id"], "ownership_transferred", {"from": row["node_id"], "to": target,
+            "generation": generation, "attempt": attempt, "checkpoint": resume, "restarted": bool(restarts)})
+        counts[target] = counts.get(target, 0) + 1
+        from .scheduler import duration_estimate
+        for node in nodes:
+            if node["id"] == target:
+                node["queued_work_seconds"] = node.get("queued_work_seconds", 0) + duration_estimate(assignment["spec"], node)
 
     def upload_execution_checkpoint(self, node_id, payload):
         from .hub import APIError, _integer

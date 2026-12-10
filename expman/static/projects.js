@@ -183,7 +183,7 @@ function fillProjectPreset(){
   if(!session.drafts.has(session.key)){const spec=copy(preset.template);spec.scheduling={mode:'auto',node_ids:[],preferred_node_ids:[],gpu_uuids:[]};session.drafts.set(session.key,{spec,tag_ids:[],pending:null});}
   const draft=projectCurrentDraft(),spec=draft.spec;
   $('project-preset').value=session.key;$('project-run-name').value=spec.name;$('project-params').value=JSON.stringify(spec.params||{},null,2);$('project-params').setCustomValidity('');
-  renderProjectParameters();renderTaskResources('project-resources',spec.resources,()=>{});renderScheduling('project-scheduling',spec.scheduling,spec.priority||0,spec.planning);
+  renderProjectParameters();renderTaskResources('project-resources',spec.resources,()=>{});renderScheduling('project-scheduling',spec.scheduling,spec.priority||0,spec.planning,spec);
   projectRunTagIds=[...(draft.tag_ids||[])];renderDraftTags('project-run-tags',()=>projectRunTagIds,values=>projectRunTagIds=values);
   if(draft.raw){
     $('project-run-name').value=draft.raw.name;$('project-params').value=draft.raw.json;
@@ -224,6 +224,7 @@ async function previewProjectRun(){
   try{const {spec}=readProjectRunDraft();captureProjectRunDraft();setProjectBusy(true);
     const result=await api('/api/scheduling/preview',{spec}),allocation=result.allocations?.[0],container=$('project-run-preview-result');container.replaceChildren();
     container.append(node('p',allocation?.node_id?`预计分配到 ${allocation.node_id}${allocation.gpu_uuid?' · '+allocation.gpu_uuid:''}`:'暂时没有符合条件的算力，提交后将排队等待。','resource-sync'));
+    globalThis.ExLabCompute?.renderRecoveryPreview(container,allocation?.recovery,node);
     for(const warning of result.warnings||[])container.append(node('p',warning,'muted'));inlineFeedback('project-run-feedback','预览未创建任务，点击“提交实验”才会开始。');
   }catch(error){inlineFeedback('project-run-feedback',error.message,true);}finally{setProjectBusy(false);}
 }

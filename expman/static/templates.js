@@ -47,7 +47,11 @@ function selectNodeTemplate(index){
   }
   session.index=index;
   if(!session.drafts.has(index)){
-    const spec=copy(session.templates[index]);spec.scheduling={mode:'manual',node_ids:[session.worker]};
+    const spec=copy(session.templates[index]),pins=spec.scheduling?.gpu_uuids||[];
+    const fixedGpu=/GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i.test(JSON.stringify([spec.command,spec.params]));
+    spec.scheduling=spec.project_bundle_id&&!pins.length&&!fixedGpu
+      ?{mode:'assisted',node_ids:[],preferred_node_ids:[session.worker]}
+      :{mode:'manual',node_ids:[session.worker],gpu_uuids:pins};
     session.drafts.set(index,{spec,tag_ids:[]});
   }
   fillNodeTemplateDraft();renderNodeTemplateChoices();
@@ -60,11 +64,13 @@ function fillNodeTemplateDraft(){
   const session=nodeTemplateSession,draft=session.drafts.get(session.index),spec=draft.spec,worker=(state.nodes||[]).find(item=>item.id===session.worker);
   $('node-template-name').value=spec.name||'';$('node-template-selected').textContent=session.templates[session.index].name||'任务模板';
   $('node-template-origin').textContent=`${spec.algorithm||spec.backend} · ${spec.group||'未分组'} · 来源节点 ${worker?.display_name||session.worker}`;
-  const status=!worker||timingNow()-worker.last_seen>45?'来源节点离线，提交后会排队等待节点重新连接。':worker.mode==='drain'?'来源节点已暂停接单，提交后会排队等待恢复。':'默认在此节点运行；也可以在下方调整算力分配。';
+  const status=spec.scheduling.mode==='assisted'?'优先使用来源节点；分配及接管可使用其他兼容节点。':
+    !worker||timingNow()-worker.last_seen>45?'来源节点离线，当前配置会等待该节点重新连接。':
+      '当前配置在来源节点运行。可在算力分配中查看或更改限制。';
   $('node-template-status').textContent=status;$('node-template-params-json').value=JSON.stringify(spec.params||{},null,2);
   $('node-template-params-json').setCustomValidity('');
   renderNodeTemplateParameters();renderTaskResources('node-template-resources',spec.resources,(key,value)=>{(spec.resources||={})[key]=value;});
-  renderScheduling('node-template-scheduling',spec.scheduling,spec.priority||0,spec.planning);
+  renderScheduling('node-template-scheduling',spec.scheduling,spec.priority||0,spec.planning,spec);
   renderDraftTags('node-template-tags',()=>nodeTemplateSession?.drafts.get(nodeTemplateSession.index)?.tag_ids||[],values=>{nodeTemplateSession.drafts.get(nodeTemplateSession.index).tag_ids=values;});
   $('node-template-spec').textContent=JSON.stringify({backend:spec.backend,source:spec.source,command:spec.command,environments:spec.environments,assets:spec.assets},null,2);
   $('node-template-preview-result').replaceChildren();inlineFeedback('node-template-feedback','');
@@ -92,6 +98,7 @@ async function previewNodeTemplate(){
   try{const {spec}=readNodeTemplateDraft();setNodeTemplateBusy(true);
     const result=await api('/api/scheduling/preview',{spec}),allocation=result.allocations?.[0],container=$('node-template-preview-result');container.replaceChildren();
     container.append(node('p',allocation?.node_id?`预计分配到 ${allocation.node_id}${allocation.gpu_uuid?' · '+allocation.gpu_uuid:''}`:'暂时没有符合条件的算力，提交后将排队等待。','resource-sync'));
+    globalThis.ExLabCompute?.renderRecoveryPreview(container,allocation?.recovery,node);
     for(const warning of result.warnings||[])container.append(node('p',warning,'muted'));
     inlineFeedback('node-template-feedback','预览只检查当前分配情况，点击“提交实验”才会创建任务。');
   }catch(error){inlineFeedback('node-template-feedback',error.message,true);}finally{setNodeTemplateBusy(false);}

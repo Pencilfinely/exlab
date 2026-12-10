@@ -5,6 +5,7 @@ import copy
 import math
 import hashlib
 import json
+import re
 from .common import now
 from . import execution_lease
 
@@ -41,7 +42,11 @@ def in_window(snapshot):
 
 
 def eligible(task, snapshot):
-    if task.get("planning", {}).get("lease_seconds") and execution_lease.CAPABILITY not in snapshot.get("capabilities", []):
+    planning = task.get("planning", {})
+    capabilities = snapshot.get("capabilities", [])
+    if planning.get("lease_seconds") and execution_lease.CAPABILITY not in capabilities:
+        return False
+    if planning.get("restart_on_loss") and execution_lease.RESTART_CAPABILITY not in capabilities:
         return False
     if not in_window(snapshot):
         return False
@@ -151,13 +156,52 @@ def _bind_project(task, snapshot, original):
     return bound
 
 
+def recovery_restrictions(task):
+    scheduling = task.get("scheduling", {})
+    restrictions = []
+    if scheduling.get("mode") == "manual" or len(scheduling.get("node_ids", [])) == 1:
+        restrictions.append("任务只允许一台节点接单。可将原节点设为偏好，并允许备用节点。")
+    if scheduling.get("gpu_uuids"):
+        restrictions.append("任务限定了显卡。备用节点需要有一张同样在允许列表中的显卡。")
+    inputs = json.dumps([task.get("command", []), task.get("params", {})])
+    if re.search(r"(?i)GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", inputs):
+        restrictions.append("训练命令或参数内含物理显卡 UUID。请使用运行时分配的设备，避免换卡后启动失败。")
+    return restrictions
+
+
+def recovery_summary(task, assigned, nodes, counts):
+    effective = assigned["spec"] if assigned else task
+    settings = effective.get("planning", {})
+    owner = assigned["node_id"] if assigned else None
+    seconds = settings.get("lease_seconds")
+    mode = "restart" if seconds and settings.get("restart_on_loss") else "checkpoint" if seconds else "none"
+    backup = None
+    if seconds and owner:
+        other = [n for n in nodes if n["id"] != owner and execution_lease.CAPABILITY in n["snapshot"].get("capabilities", [])]
+        choice = choose_assignment(effective, other, counts)
+        if choice:
+            backup = choice["node_id"]
+    return {"mode": mode, "lease_seconds": seconds, "backup_node_id": backup,
+            "restrictions": recovery_restrictions(task)}
+
+
 def choose_assignment(task, nodes, counts):
     """Return an eligible node and the exact node-local spec to persist atomically."""
     planning = task.get("planning", {})
-    if ("lease_seconds" not in planning and planning.get("migrate") is not False
-            and task.get("backend") == "docker" and task.get("resume_supported") is True
-            and task.get("result_delivery", {}).get("mode") == "lightweight"):
+    supports_lease = (planning.get("migrate") is not False and task.get("backend") == "docker"
+                      and task.get("result_delivery", {}).get("mode") == "lightweight")
+    resumable = task.get("resume_supported") is True
+    scheduling = task.get("scheduling", {})
+    command = task.get("command") or []
+    python_entry = bool(command and re.fullmatch(r"python(?:3(?:\.\d+)?)?", command[0].rsplit("/", 1)[-1]))
+    default_restart = (supports_lease and not resumable and python_entry
+                       and "restart_on_loss" not in planning and not recovery_restrictions(task))
+    if supports_lease and (resumable or planning.get("restart_on_loss")) and "lease_seconds" not in planning:
         task = {**task, "planning": {**planning, "lease_seconds": execution_lease.DEFAULT_SECONDS}}
+    restart_task = task
+    if default_restart:
+        restart_task = {**task, "planning": {**planning, "restart_on_loss": True,
+                                            "lease_seconds": execution_lease.DEFAULT_SECONDS}}
     candidates = []
     timestamp = now()
     original = None
@@ -167,7 +211,6 @@ def choose_assignment(task, nodes, counts):
             if template and template.get("source") == task.get("source"):
                 original = template
                 break
-    scheduling = task.get("scheduling", {})
     allowed = scheduling.get("node_ids", [])
     preferred = scheduling.get("preferred_node_ids", [])
     for node in nodes:
@@ -178,7 +221,10 @@ def choose_assignment(task, nodes, counts):
             continue
         if timestamp - node.get("last_seen", 0) > 45 or node.get("mode", "run") != "run":
             continue
-        bound = _bind_project(task, snapshot, original)
+        supports_restart = {execution_lease.CAPABILITY, execution_lease.RESTART_CAPABILITY}.issubset(
+            snapshot.get("capabilities", []))
+        node_task = restart_task if default_restart and supports_restart else task
+        bound = _bind_project(node_task, snapshot, original)
         if bound is None or not eligible(bound, snapshot):
             continue
         policy = snapshot.get("policy", {})
@@ -189,15 +235,16 @@ def choose_assignment(task, nodes, counts):
         queued = node.get("queued_work_seconds", count * duration)
         availability = snapshot.get("availability", {})
         remaining = availability.get("available_seconds")
-        resumable = task.get("resume_supported") is True or task.get("backend") == "demo"
-        if remaining is not None and queued + duration > remaining and not resumable:
+        can_resume = resumable or task.get("backend") == "demo"
+        if remaining is not None and queued + duration > remaining and not can_resume:
             continue
         risk = availability.get("risk", 0)
         rank = preferred.index(node["id"]) if node["id"] in preferred else len(preferred)
-        candidates.append((rank, (queued + duration) * (1 + risk * (1 if resumable else 4)), node["id"], bound))
+        candidates.append((default_restart and not supports_restart, rank,
+                           (queued + duration) * (1 + risk * (1 if can_resume else 4)), node["id"], bound))
     if not candidates:
         return None
-    _, _, node_id, spec = min(candidates, key=lambda value: value[:3])
+    _, _, _, node_id, spec = min(candidates, key=lambda value: value[:4])
     return {"node_id": node_id, "spec": spec}
 
 

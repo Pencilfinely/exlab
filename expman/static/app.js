@@ -310,7 +310,7 @@ function renderJobs(){
   $('empty').textContent=(state.jobs||[]).length?'没有匹配的实验，请调整关键词、状态或标签筛选。':'还没有实验。先到“算法项目”导入项目并分发，再选择配置创建实验。';
   for(const j of pageRecords(jobs,'jobs')){
     const row=node('tr'),title=node('td');title.append(node('strong',j.spec.name),node('small',`${j.spec.algorithm} / ${j.spec.group}`),recordTagButtons('job',j));
-    const status=node('td');status.append(node('span',names[j.state]||j.state,'badge '+j.state));
+    const status=node('td'),recovery=jobRecoveryStatus(j);status.append(node('span',recovery||names[j.state]||j.state,'badge '+(recovery?'interrupted':j.state)));
     if(j.delivery)status.append(node('small',`结果已送达 ${j.delivery.results_received} · 独立验收 ${j.delivery.independently_accepted}`));
     const elapsed=node('td');elapsed.append(jobTimer(j));const created=node('td',formatTimestamp(j.created),'record-time'),met=j.metrics||{};
     row.append(title,status,node('td',j.node_id||'等待匹配'),created,completionCell(j),elapsed,node('td',Object.entries(met).filter(([k])=>!['step','time','attempt'].includes(k)).slice(0,2).map(([k,v])=>`${k}: ${typeof v==='number'?v.toPrecision(4):v}`).join(' · ')||'—'));
@@ -322,7 +322,7 @@ $('filter').oninput=renderJobs;
 $('submit-form').onsubmit=async event=>{event.preventDefault();$('submit-button').disabled=true;try{const spec=JSON.parse($('spec').value),grid=JSON.parse($('grid').value||'{}'),request_id=globalThis.crypto?.randomUUID?crypto.randomUUID():Date.now()+'-'+Math.random();const result=await api('/api/jobs',{spec,grid,request_id});notify(`已提交 ${result.ids.length} 个实验。没有符合环境、数据和节点策略的机器时，实验会保留在队列。`);await refresh();}catch(error){notify('提交失败：'+error.message);}finally{$('submit-button').disabled=false;}};
 async function download(path,name){try{const response=await fetch(path,{headers:{Authorization:'Bearer '+token}});if(!response.ok)throw new Error(await response.text());const objectURL=URL.createObjectURL(await response.blob()),a=node('a');a.href=objectURL;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(objectURL),1000);}catch(e){notify(e.message);}}
 $('export').onclick=()=>download('/api/results.csv','实验结果.csv');
-async function detail(id,scroll){selected=id;try{const data=await api('/api/job?id='+encodeURIComponent(id)),j=data.job||data;setTimingClock(data.time);renderTimingDetail(j);$('detail').hidden=false;$('detail-name').textContent=j.spec.name;$('detail-state').textContent=`${names[j.state]||j.state} · 节点 ${j.node_id||'未分配'} · 尝试 ${j.attempt||1} · ${typeof j.detail==='string'?j.detail:JSON.stringify(j.detail||'')}`;$('detail-spec').textContent=JSON.stringify({id:j.id,source:j.spec.source,params:j.spec.params,resources:j.spec.resources,environments:j.spec.environments,metric_protocol:j.spec.metric_protocol},null,2);
+async function detail(id,scroll){selected=id;try{const data=await api('/api/job?id='+encodeURIComponent(id)),j=data.job||data;setTimingClock(data.time);renderTimingDetail(j);$('detail').hidden=false;$('detail-name').textContent=j.spec.name;$('detail-state').textContent=`${jobRecoveryStatus(j)||names[j.state]||j.state} · 节点 ${j.node_id||'未分配'} · 尝试 ${j.attempt||1} · ${typeof j.detail==='string'?j.detail:JSON.stringify(j.detail||'')}`;$('detail-spec').textContent=JSON.stringify({id:j.id,source:j.spec.source,params:j.spec.params,resources:j.spec.resources,environments:j.spec.environments,metric_protocol:j.spec.metric_protocol},null,2);
   $('detail-tags').replaceChildren(recordTagButtons('job',j));
   if(globalThis.ExLabCompute)ExLabCompute.renderExecution(j,{node,$,api,notify,workers:state.nodes,refresh:()=>detail(id,false)});
   if(globalThis.ExLabDelivery)await ExLabDelivery.render(j,{node,$,api,download,requestId,notify,formatTimestamp,worker:state.nodes.find(worker=>worker.id===j.node_id),refresh:()=>detail(id,false)});
@@ -368,7 +368,7 @@ function renderOverview(){
   $('recent-jobs').replaceChildren();
   for(const job of (state.jobs||[]).slice(0,5)){
     const row=node('div',undefined,'list-row clickable'),label=node('div');label.append(node('strong',job.spec.name),node('small',`${job.spec.algorithm} · ${job.node_id||'等待分配节点'}`));
-    const summary=node('div',undefined,'recent-job-status');summary.append(jobTimer(job),node('span',names[job.state]||job.state,'badge '+job.state));row.append(label,summary);row.tabIndex=0;row.setAttribute('role','button');row.setAttribute('aria-label','查看实验 '+job.spec.name);row.onclick=()=>{showView('experiments');void detail(job.id,true);};row.onkeydown=event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();row.click();}};$('recent-jobs').append(row);
+    const summary=node('div',undefined,'recent-job-status'),recovery=jobRecoveryStatus(job);summary.append(jobTimer(job),node('span',recovery||names[job.state]||job.state,'badge '+(recovery?'interrupted':job.state)));row.append(label,summary);row.tabIndex=0;row.setAttribute('role','button');row.setAttribute('aria-label','查看实验 '+job.spec.name);row.onclick=()=>{showView('experiments');void detail(job.id,true);};row.onkeydown=event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();row.click();}};$('recent-jobs').append(row);
   }
   if(!$('recent-jobs').children.length)$('recent-jobs').append(node('p','这里会显示最近的实验。先导入算法，或从项目库创建一次运行。','muted'));
 }
@@ -542,7 +542,7 @@ function renderProjectCleanups(){
     $('project-cleanup-list').append(row);
   }
 }
-function renderScheduling(id,scheduling={mode:'auto'},priority=0,planning){
+function renderScheduling(id,scheduling={mode:'auto'},priority=0,planning,spec){
   const container=$(id);container.replaceChildren(node('h3','算力分配'));
   const controls=node('div',undefined,'form-grid'),modeLabel=editField('分配方式',scheduling.mode||'auto',()=>updateMode(),{choices:[['auto','自动 · 根据环境、资源与负载分配'],['assisted','半自动 · 限定候选与节点偏好'],['manual','手动 · 指定一台算力机']]}),mode=modeLabel.querySelector('select');mode.dataset.control='mode';
   const priorityLabel=editField('队列优先级（数字越大越优先）',priority,()=>{},{type:'number'}),priorityInput=priorityLabel.querySelector('input');priorityInput.min=-100;priorityInput.max=100;priorityInput.step=1;priorityInput.dataset.control='priority';controls.append(modeLabel,priorityLabel);container.append(controls);
@@ -554,9 +554,18 @@ function renderScheduling(id,scheduling={mode:'auto'},priority=0,planning){
   for(const worker of state.nodes||[])for(const gpu of worker.snapshot?.gpus||[]){const label=node('label',undefined,'checkbox-label'),check=node('input');check.type='checkbox';check.value=gpu.uuid;check.checked=(scheduling.gpu_uuids||[]).includes(gpu.uuid);check.dataset.control='gpu';label.append(check,node('span',`${worker.id} · ${gpu.name} · ${gpu.uuid}`));gpuDetails.append(label);}
   if(gpuDetails.children.length===1)gpuDetails.append(node('p','节点暂未报告可用 GPU。','muted'));
   container.append(manualLabel,choices,preferredLabel,gpuDetails,node('p','调度始终检查项目环境、数据、空闲显存和节点策略；暂时没有合适资源时自动排队。优先级不会抢占已运行实验。','muted'));
-  function updateMode(){manualLabel.hidden=mode.value!=='manual';manual.disabled=manualLabel.hidden;choices.hidden=mode.value!=='assisted';preferredLabel.hidden=mode.value!=='assisted';}
-  updateMode();
-  if(globalThis.ExLabCompute)ExLabCompute.renderPlanning(container,planning,node);
+  function updateMode(){
+    manualLabel.hidden=mode.value!=='manual';manual.disabled=manualLabel.hidden;choices.hidden=mode.value!=='assisted';preferredLabel.hidden=mode.value!=='assisted';
+    const note=container.querySelector('[data-recovery-note]');
+    if(note){
+      const fixedNode=mode.value==='manual'||mode.value==='assisted'&&choices.querySelectorAll('[data-control="candidate"]:checked').length===1;
+      const gpuLocked=!!gpuDetails.querySelector('[data-control="gpu"]:checked');
+      note.textContent=fixedNode?'当前只允许一台算力机。选半自动并填写优先节点，可让备用节点接手。':
+        gpuLocked?'接管节点也必须有一张列入允许范围的显卡。':'';
+    }
+  }
+  if(globalThis.ExLabCompute)ExLabCompute.renderPlanning(container,planning,node,spec);
+  choices.onchange=updateMode;gpuDetails.onchange=updateMode;updateMode();
 }
 function readScheduling(id){
   const container=$(id),get=name=>container.querySelector('[data-control="'+name+'"]'),mode=get('mode').value,priority=Number(get('priority').value);
@@ -682,7 +691,7 @@ function openMatrix(definition){
   for(const [index,item] of matrixTemplates.entries()){const option=node('option',item.label);option.value=String(index);select.append(option);}
   if(!select.children.length){const option=node('option','先导入并部署算法项目，等待节点报告实验配置');option.value='';select.append(option);}
   matrixAxes=Object.entries(matrixDraft.grid||{}).map(([key,values])=>({key,text:values.map(valueText).join('\n'),type:values.every(value=>typeof value==='string')?'string':'auto'}));
-  renderMatrixParameters();renderMatrixDatasets();renderMatrixAxes();renderScheduling('matrix-scheduling',matrixDraft.scheduling||matrixDraft.spec?.scheduling||{mode:'auto'},matrixDraft.priority??matrixDraft.spec?.priority??0,matrixDraft.spec?.planning);
+  renderMatrixParameters();renderMatrixDatasets();renderMatrixAxes();renderScheduling('matrix-scheduling',matrixDraft.scheduling||matrixDraft.spec?.scheduling||{mode:'auto'},matrixDraft.priority??matrixDraft.spec?.priority??0,matrixDraft.spec?.planning,matrixDraft.spec);
   $('matrix-preview-result').hidden=true;inlineFeedback('matrix-feedback','');$('matrix-form').hidden=false;showView('matrices');$('matrix-form').scrollIntoView({behavior:'smooth'});
 }
 function renderMatrixParameters(){
@@ -724,7 +733,7 @@ async function saveMatrix(start=false){
 }
 $('matrix-form').onsubmit=event=>{event.preventDefault();void saveMatrix();};$('matrix-save-start').onclick=()=>void saveMatrix(true);
 $('matrix-preview').onclick=async()=>{if(!$('matrix-form').reportValidity())return;matrixBusy(true);try{const data=await api('/api/matrices/preview',matrixPayload()),container=$('matrix-preview-result');container.replaceChildren(node('h3',`预计启动 ${data.count} 次实验`));for(const warning of data.warnings||[])container.append(node('p',warning,'review-notes'));
-  const table=node('table'),head=node('thead'),heading=node('tr');for(const text of ['实验 / 数据集','参数','预计算力'])heading.append(node('th',text));head.append(heading);table.append(head);const body=node('tbody');(data.specs||[]).forEach((spec,index)=>{const row=node('tr'),allocation=data.allocations?.[index];row.append(node('td',spec.name),node('td',Object.entries(spec.params||{}).map(([key,value])=>key+'='+valueText(value)).join(' · ')),node('td',allocation?.node_id||'等待资源'));row.title=allocation?.reason||'';body.append(row);});table.append(body);const wrap=node('div',undefined,'table-wrap');wrap.append(table);container.append(wrap,node('p','这是当前资源快照下的预估；实际启动时会重新检查节点与资源。','muted'));container.hidden=false;inlineFeedback('matrix-feedback','预览完成，确认组合后即可保存并启动。');}
+  const table=node('table'),head=node('thead'),heading=node('tr');for(const text of ['实验 / 数据集','参数','预计算力','故障转移'])heading.append(node('th',text));head.append(heading);table.append(head);const body=node('tbody');(data.specs||[]).forEach((spec,index)=>{const row=node('tr'),allocation=data.allocations?.[index];row.append(node('td',spec.name),node('td',Object.entries(spec.params||{}).map(([key,value])=>key+'='+valueText(value)).join(' · ')),node('td',allocation?.node_id||'等待资源'),node('td',globalThis.ExLabCompute?.recoveryText(allocation?.recovery)||''));row.title=allocation?.reason||'';body.append(row);});table.append(body);const wrap=node('div',undefined,'table-wrap');wrap.append(table);container.append(wrap,node('p','这是当前资源快照下的预估；实际启动时会重新检查节点与资源。','muted'));container.hidden=false;inlineFeedback('matrix-feedback','预览完成，确认组合后即可保存并启动。');}
   catch(error){inlineFeedback('matrix-feedback','预览失败：'+error.message,true);}finally{matrixBusy(false);}};
 async function startMatrix(matrix,button){
   if(matrixStartsInFlight.has(matrix.id))return;matrixStartsInFlight.add(matrix.id);

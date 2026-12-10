@@ -39,6 +39,15 @@ function context(){
 }
 const checks=[];function check(name,callback){checks.push([name,callback]);}
 function jobs(count){return Array.from({length:count},(_,index)=>({id:String(index),created:100+index,updated:200+index,state:index%2?'succeeded':'running',node_id:'worker',spec:{name:'Run '+index,algorithm:'Model',group:'Study'},tags:index%3?[{id:'a',name:'基线',color:'#2563eb'}]:[],metrics:{}}));}
+check('offline and pending handoff jobs are visible under the recovery filter',()=>{
+  const env=context();const [stale,done,waiting]=jobs(3);
+  env.state.nodes=[{id:'worker',last_seen:700}];
+  waiting.state='interrupted';waiting.handoff={status:'waiting_capacity'};
+  env.state.jobs=[stale,done,waiting];env.$('jobs-status-filter').value='recovery';env.renderJobs();
+  const view=env.$('jobs').textContent;
+  assert.match(view,/节点失联 · 无自动接管/);assert.match(view,/等待接手节点/);
+  assert.doesNotMatch(view,/Run 1/);
+});
 check('pagination bounds rendered rows, preserves navigation and scroll on refresh, and clamps shrinking results',()=>{
   const env=context();env.state.jobs=jobs(67);env.renderJobs();assert.equal(env.$('jobs').children.length,20);
   env.$('jobs-next').onclick();assert.equal(env.$('jobs-page').value,'2');assert.match(env.$('jobs-page-summary').textContent,/21–40/);

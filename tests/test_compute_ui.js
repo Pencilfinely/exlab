@@ -37,7 +37,17 @@ async function main(){
   const untouched=node('div');compute.renderPlanning(untouched,undefined,node);assert.equal(compute.readPlanning(untouched),undefined);
   const leased=node('div');compute.renderPlanning(leased,{lease_seconds:120},node);assert.equal(compute.readPlanning(leased).lease_seconds,120);
   const timed=node('div');compute.renderPlanning(timed,{deadline:2000000001.25},node);assert.equal(compute.readPlanning(timed).deadline,2000000001.25);
-  console.log('PASS planning preserves explicit zero and disabled migration, with no silent default changes');
+  const outage=node('div');compute.renderPlanning(outage,undefined,node,{backend:'docker',result_delivery:{mode:'lightweight'}});
+  assert.equal(outage.querySelector('[data-planning]').open,true);
+  const restart=outage.querySelector('[data-control="restart"]');
+  assert.equal(restart.value,'default');assert.equal(compute.readPlanning(outage),undefined);
+  restart.value='on';assert.equal(compute.readPlanning(outage).restart_on_loss,true);
+  restart.value='off';assert.equal(compute.readPlanning(outage).restart_on_loss,false);
+  const recoveryPreview=node('div');
+  compute.renderRecoveryPreview(recoveryPreview,{mode:'restart',lease_seconds:1800,backup_node_id:'b',restrictions:['限制']},node);
+  assert.match(recoveryPreview.children[0].textContent,/从头重跑.*1800.*当前可接手：b/);
+  assert.equal(recoveryPreview.children[1].textContent,'限制');
+  console.log('PASS planning preserves explicit zero, displays recovery controls and previews the effective fallback');
   const box=node('div');compute.renderNode(box,{id:'old',snapshot:{capabilities:[]}},ctx);
   assert.equal(box.all().filter(x=>x.tagName==='BUTTON').length,3);assert.equal(box.all().find(x=>x.textContent==='节点长期设置').disabled,true);
   calls=[];const legacy=compute.pauseEditor({id:'old',mode:'run',snapshot:{capabilities:[]}},ctx).children[0];

@@ -509,7 +509,7 @@ class Agent:
         result["capabilities"].append(STACK_CAPABILITY)
         result["capabilities"] += [result_protocol.CAPABILITY, result_protocol.EVIDENCE_CAPABILITY, result_protocol.MIGRATION_CAPABILITY]
         if sys.platform == "linux":
-            result["capabilities"].append(execution_lease.CAPABILITY)
+            result["capabilities"] += [execution_lease.CAPABILITY, execution_lease.RESTART_CAPABILITY]
         cpus = os.cpu_count()
         if hasattr(os, "sched_getaffinity"):
             try:
@@ -655,6 +655,8 @@ class Agent:
         report["execution_state"] = describe(self, record)
         if record["state"] == "interrupted" and record.get("resume_after_reboot"):
             report["resume_after_reboot"] = True
+        if record["state"] == "interrupted" and record.get("reboot_interrupted"):
+            report["reboot_interrupted"] = True
         if record["state"] == "interrupted" and record.get("lease_lost"):
             report["lease_lost"] = True
         if (record.get("runtime") or {}).get("attempt") == record["attempt"]:
@@ -854,7 +856,7 @@ class Agent:
                 attempt=record["attempt"] + 1, command_ack=command_id, stop_at=None,
                 stop_action=None, container_name=None, worker_pid=None, gpu_uuid=None,
                 execution_stopped=False, resource_release=None,
-                resume_after_reboot=False, lease_lost=False,
+                reboot_interrupted=False, resume_after_reboot=False, lease_lost=False,
                 environment=None, archive_scanned=False, resume_from_checkpoint=valid_checkpoint,
                 detail="Resume accepted; checkpoint will be validated by algorithm")
         else:
@@ -1220,7 +1222,7 @@ class Agent:
         else:
             detail = "节点重启后训练中断，缺少校验通过的本地检查点"
         self._save(record, state="interrupted", execution_stopped=True, exit_code=exit_code,
-                   resume_after_reboot=eligible, _timing_uncertain=True, detail=detail)
+                   reboot_interrupted=True, resume_after_reboot=eligible, _timing_uncertain=True, detail=detail)
 
     def _metrics(self, record):
         try:

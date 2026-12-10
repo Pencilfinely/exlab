@@ -152,10 +152,14 @@ def validate_task(spec):
     result.setdefault("source", None)
     from .result_protocol import delivery_config
     result["result_delivery"] = delivery_config(result.get("result_delivery"), result.get("experiment_id", "default"))
-    if result.get("planning", {}).get("lease_seconds"):
-        if backend != "docker" or result.get("resume_supported") is not True:
-            raise ValueError("失联接管需要 Docker 任务声明原生续训能力")
-        if result["result_delivery"]["mode"] != "lightweight" or result["planning"].get("migrate") is False:
+    planning = result.get("planning", {})
+    restart = planning.get("restart_on_loss") is True
+    if restart and result.get("resume_supported") is True:
+        raise ValueError("可续训任务使用检查点接管")
+    if planning.get("lease_seconds") or restart:
+        if backend != "docker" or (result.get("resume_supported") is not True and not restart):
+            raise ValueError("失联接管需要 Docker 任务支持续训或启用从头重跑")
+        if result["result_delivery"]["mode"] != "lightweight" or planning.get("migrate") is False:
             raise ValueError("失联接管需要轻量结果协议并允许跨节点接手")
     if backend == "docker":
         source = result["source"]
@@ -198,16 +202,18 @@ def validate_task(spec):
 
 def validate_planning(value):
     """Execution planning never changes scientific parameters or result delivery."""
-    if not isinstance(value, dict) or set(value) - {"expected_seconds", "deadline", "migrate", "lease_seconds"}:
-        raise ValueError("planning accepts expected_seconds, deadline, migrate and lease_seconds")
+    fields = {"expected_seconds", "deadline", "migrate", "lease_seconds", "restart_on_loss"}
+    if not isinstance(value, dict) or set(value) - fields:
+        raise ValueError("Unknown planning fields")
     value = copy.deepcopy(value)
     if "lease_seconds" in value:
         value["lease_seconds"] = _number(value["lease_seconds"], "planning.lease_seconds", 30, 3600, True)
     for key in ("expected_seconds", "deadline"):
         if value.get(key) is not None:
             value[key] = _number(value[key], "planning." + key, 0, 10**12)
-    if "migrate" in value and type(value["migrate"]) is not bool:
-        raise ValueError("planning.migrate must be boolean")
+    for key in ("migrate", "restart_on_loss"):
+        if key in value and type(value[key]) is not bool:
+            raise ValueError(f"planning.{key} must be boolean")
     return value
 
 

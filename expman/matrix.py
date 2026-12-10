@@ -198,6 +198,8 @@ class MatrixHubMixin:
 
     def _allocation_preview(self, specs):
         from .hub import TERMINAL
+        from .scheduler import recovery_summary
+        from .execution_control import CAPABILITY, alternate_assignment, portable_restart
         nodes = self._scheduling_nodes()
         counts = {}
         for row in self.db.execute("SELECT node_id,state FROM jobs WHERE node_id IS NOT NULL"):
@@ -212,7 +214,21 @@ class MatrixHubMixin:
                 from .scheduler import duration_estimate
                 selected = next(item for item in nodes if item["id"] == node)
                 selected["queued_work_seconds"] += duration_estimate(spec, selected)
-            allocations.append({"node_id": node, "reason": "按节点偏好、预计工作量、可用时段和中断风险分配" if node else
+            fallback = self._project_fallback(spec)
+            if fallback and portable_restart(spec) is not None:
+                preview = copy.deepcopy(assignment) if assignment else None
+                if preview:
+                    self._protect_assignment(fallback, preview, nodes)
+                effective = preview["spec"] if preview else spec
+                others = [n for n in nodes if n["id"] != node and CAPABILITY in n["snapshot"].get("capabilities", [])]
+                backup = alternate_assignment(effective, others, counts) if node else None
+                recovery = {"mode": "restart", "lease_seconds": effective.get("planning", {}).get("lease_seconds"),
+                            "fallback_seconds": fallback, "backup_node_id": backup["node_id"] if backup else None,
+                            "restrictions": ["项目已允许故障时换机换卡。无租约时，旧进程可能继续运行至重连。"]}
+            else:
+                recovery = recovery_summary(spec, assignment, nodes, counts)
+            allocations.append({"node_id": node, "recovery": recovery,
+                "reason": "按节点偏好、预计工作量、可用时段和中断风险分配" if node else
                 "等待兼容节点：检查在线状态、可用策略、维护时间、运行时段、候选节点、GPU、数据集、环境和预取容量"})
         warnings = []
         if any(item["node_id"] is None for item in allocations):
@@ -282,6 +298,7 @@ class MatrixHubMixin:
                 job_id = uuid.uuid4().hex
                 ids.append(job_id)
                 self.db.execute("INSERT INTO jobs(id,spec,state,created,updated) VALUES (?,?,?,?,?)", (job_id, _json(spec), "queued", timestamp, timestamp))
+                self._inherit_fallback(job_id, spec)
                 self._set_record_tags("job", job_id, tag_ids)
                 self.db.execute("INSERT INTO matrix_jobs VALUES (?,?,?)", (run_id, job_id, ordinal))
                 self._event(job_id, "submitted", {"request_id": request_id, "matrix_id": identity, "run_id": run_id})

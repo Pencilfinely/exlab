@@ -18,9 +18,21 @@ function pageRecords(records,prefix){
 }
 function resetRecordPage(prefix,render){recordPages[prefix].page=1;$(prefix+'-scroll').scrollTop=0;render();}
 function matchesTag(record,value){return !value||(value==='__none'?!(record.tags||[]).length:(record.tags||[]).some(tag=>tag.id===value));}
+function jobRecoveryStatus(job){
+  const handoff=job.handoff?.status;
+  if(handoff==='waiting_checkpoint')return '等待检查点';
+  if(handoff==='waiting_capacity')return '等待接手节点';
+  const owner=(state.nodes||[]).find(worker=>worker.id===job.node_id);
+  if(!terminal.includes(job.state)&&owner&&timingNow()-owner.last_seen>45){
+    if(job.command_id>job.command_ack&&['stop','cancel'].includes(job.action))return '节点失联 · 等待停止确认';
+    return job.spec.planning?.lease_seconds?'节点失联 · 等待租约到期':'节点失联 · 无自动接管';
+  }
+  return '';
+}
 function filteredJobs(){
   const text=$('filter').value.trim().toLowerCase(),tag=$('jobs-tag-filter').value,status=$('jobs-status-filter').value;
-  return (state.jobs||[]).filter(job=>matchesTag(job,tag)&&(!status||job.state===status)
+  return (state.jobs||[]).filter(job=>matchesTag(job,tag)
+    &&(!status||(status==='recovery'?jobRecoveryStatus(job):job.state===status))
     &&JSON.stringify([job.spec.name,job.spec.algorithm,job.spec.group,job.node_id,...(job.tags||[]).map(item=>item.name)]).toLowerCase().includes(text));
 }
 function filteredMatrices(){
