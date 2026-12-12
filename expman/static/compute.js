@@ -214,7 +214,13 @@
     panel.replaceChildren(node('h3','执行状态与续训'));const state=job.execution_state;
     panel.append(node('p',`执行代次 ${job.generation||1} · ${state?.stopped_confirmed?'已确认进程停止':state?.ever_started?'已开始执行':'尚未确认执行状态'}`));
     const checkpoint=state?.checkpoint,backedUp=(job.execution_checkpoints||[]).find(x=>x.manifest.sha256===checkpoint?.sha256&&x.attempt===job.attempt);
-    panel.append(node('p',checkpoint?`检查点 step ${checkpoint.step} · ${(checkpoint.size/1048576).toFixed(1)} MiB · ${backedUp?'已在中心校验备份':'等待独立传输'}`:'尚无可用续训检查点','muted'));
+    const nativeBackup=(job.execution_checkpoints||[]).find(x=>x.manifest.backup_only&&x.attempt===job.attempt);
+    if(nativeBackup){
+      const manifest=nativeBackup.manifest;
+      panel.append(node('p',`原生断点已备份至中控 · 第 ${manifest.step} 轮 · ${(manifest.size/1048576).toFixed(1)} MiB · 需用算法恢复入口读取`,'resource-sync'));
+    }else{
+      panel.append(node('p',checkpoint?`检查点 step ${checkpoint.step} · ${(checkpoint.size/1048576).toFixed(1)} MiB · ${backedUp?'已在中心校验备份':'等待独立传输'}`:'尚无可用续训检查点','muted'));
+    }
     const status={requested:'等待原节点保存并停止',waiting_checkpoint:'等待完整续训入口和已备份检查点',waiting_capacity:'原进程已停止，等待兼容节点接手',assigned:'已交接至目标节点',finished:'实验已结束',canceled:'交接已取消'};
     if(job.handoff)panel.append(node('p',status[job.handoff.status]||job.handoff.status));
     const recovery=job.recovery,lease=recovery?.lease;
@@ -223,7 +229,7 @@
       if(disconnected)panel.append(node('p','原节点最后心跳 '+new Date(recovery.last_seen*1000).toLocaleString(),'compute-constraint'));
       if(recovery.restart_after_reboot)panel.append(node('p','节点重启并确认训练中断后，自动从头重跑。','muted'));
       if(recovery.fallback_seconds){
-        panel.append(node('p','已允许故障换机 · 无租约宽限 '+recovery.fallback_seconds+' 秒','resource-sync'));
+        panel.append(node('p',lease?'已允许故障换机 · 按执行租约接管':'已允许故障换机 · 无租约宽限 '+recovery.fallback_seconds+' 秒','resource-sync'));
         if(disconnected&&!lease&&['assigned','preparing','ready','running','stopping'].includes(job.state)
             &&(!['stop','cancel'].includes(job.action)||job.handoff?.status==='requested')){
           const left=Math.ceil(recovery.last_seen+recovery.fallback_seconds-job.time);

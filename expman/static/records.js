@@ -25,7 +25,9 @@ function jobRecoveryStatus(job){
   const owner=(state.nodes||[]).find(worker=>worker.id===job.node_id);
   if(!terminal.includes(job.state)&&owner&&timingNow()-owner.last_seen>45){
     if(job.command_id>job.command_ack&&['stop','cancel'].includes(job.action))return '节点失联 · 等待停止确认';
-    return job.spec.planning?.lease_seconds?'节点失联 · 等待租约到期':'节点失联 · 无自动接管';
+    if(job.spec.planning?.lease_seconds)return '节点失联 · 等待租约到期';
+    if(job.fallback_seconds)return timingNow()<owner.last_seen+job.fallback_seconds?'节点失联 · 等待换机':'等待接手节点';
+    return '节点失联 · 无自动接管';
   }
   return '';
 }

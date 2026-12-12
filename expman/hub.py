@@ -510,6 +510,7 @@ class Hub(ExecutionControlHubMixin, ComputePolicyHubMixin, ResultHubMixin, Matri
             self._attach_record_tags(labels, "job", db=reader)
             handoffs = {row["job_id"]: row for row in reader.execute("SELECT * FROM execution_handoffs")}
             controls = {row["job_id"]: row for row in reader.execute("SELECT * FROM execution_queue_controls")}
+            fallbacks = dict(reader.execute("SELECT job_id,seconds FROM execution_fallbacks"))
             deliveries = {(row["job_id"], row["attempt"]): row for row in reader.execute(
                 "SELECT job_id,attempt,COUNT(*) AS received,SUM(independent='passed') AS accepted "
                 "FROM experiment_results GROUP BY job_id,attempt")}
@@ -541,6 +542,8 @@ class Hub(ExecutionControlHubMixin, ComputePolicyHubMixin, ResultHubMixin, Matri
             job = self._job(row, summary=summary)
             job.update(tags)
             self._execution_public(job, prefetched=(handoffs, controls))
+            if job["id"] in fallbacks:
+                job["fallback_seconds"] = fallbacks[job["id"]]
             job.pop("log_tail", None)
             if job.get("runtime"):
                 job["runtime"].pop("diagnostics", None)
@@ -921,6 +924,7 @@ class Hub(ExecutionControlHubMixin, ComputePolicyHubMixin, ResultHubMixin, Matri
                 response["compute_policy"] = self._compute_policy(node_id)
             if "execution-state-v1" in capabilities:
                 response["execution_protocol"] = 1
+                response["native_checkpoint_backups"] = True
                 response["retired"] = [dict(row) for row in self.db.execute("SELECT job_id AS id,generation FROM execution_owners WHERE node_id=? AND last_attempt IS NOT NULL", (node_id,))]
             return response
 

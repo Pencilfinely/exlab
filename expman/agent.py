@@ -727,6 +727,7 @@ class Agent:
                 self._set_meta("compute_policy", {"node_id": self.config["node_id"], "value": self.compute_policy})
             if response.get("execution_protocol") == 1:
                 self._set_meta("execution_protocol", 1)
+                self.execution_transfer.native_backups = response.get("native_checkpoint_backups") is True
             try:
                 self._accept_resource_policy(response.get("resource_policy"), snapshot)
             except (ValueError, TypeError, OverflowError) as error:

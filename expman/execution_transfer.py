@@ -7,10 +7,45 @@ import os
 from pathlib import Path
 import hashlib
 import sqlite3
+import stat
 import threading
+import zipfile
 
 from . import common, worker_database
-from .execution_control import CHUNK, checkpoint
+from .execution_control import CHUNK, MAX_CHECKPOINT, checkpoint
+
+
+NATIVE_INTERVAL = 300
+NATIVE_FILES = ("latest.pt", "progress.json", "selected.pt", "best.pt", "start.json",
+                "execution_identity.json", "amplitude_readout.json")
+
+
+def _open_native(path, flags):
+    # A running container may replace a file between lstat and open.
+    return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+
+
+def _native_sources(output, attempt):
+    folder = common.safe_child(output, f"work-attempt-{attempt}/run_output")
+    if not folder.is_dir():
+        return {}
+    sources = {}
+    for name in NATIVE_FILES:
+        path = common.safe_child(folder, name)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("Native checkpoint requires regular files without hard links")
+        sources[path] = (info.st_ino, info.st_size, info.st_mtime_ns)
+    latest, progress = folder / "latest.pt", folder / "progress.json"
+    if latest not in sources or progress not in sources or not sources[latest][1]:
+        return {}
+    # The producer replaces latest.pt before publishing its epoch in progress.json.
+    if sources[progress][1] > 1024 * 1024 or any(s[2] > sources[progress][2] for s in sources.values()):
+        return {}
+    return sources
 
 
 def initialize(db):
@@ -55,6 +90,7 @@ class ExecutionTransfer:
         self.storage_faults = agent.db.storage_faults
         self.stop = threading.Event()
         self.thread = None
+        self.native_backups = False
         initialize(agent.db)
 
     def start(self):
@@ -79,6 +115,10 @@ class ExecutionTransfer:
         output = common.safe_child(self.root, "runs/" + record["id"])
         manifest = common.read_json(output / "checkpoint.json")
         if not manifest:
+            spec = record.get("spec", {})
+            if (self.native_backups and record.get("state") == "running" and spec.get("project_bundle_id")
+                    and spec.get("resume_supported") is False and spec.get("planning", {}).get("restart_on_loss")):
+                self._freeze_native(db, record, output)
             return
         source = common.safe_child(output, manifest["path"])
         manifest = checkpoint({**manifest, "size": source.stat().st_size})
@@ -103,6 +143,59 @@ class ExecutionTransfer:
         with db:
             db.execute("INSERT OR IGNORE INTO execution_checkpoint_outbox(job_id,generation,attempt,sha256,manifest,path) VALUES (?,?,?,?,?,?)",
                        (*key, json.dumps(manifest), str(target)))
+
+    def _freeze_native(self, db, record, output):
+        identity = (record["id"], record.get("generation", 1), record["attempt"])
+        last = db.execute("SELECT manifest,complete FROM execution_checkpoint_outbox "
+                          "WHERE job_id=? AND generation=? AND attempt=? ORDER BY rowid DESC LIMIT 1",
+                          identity).fetchone()
+        previous = json.loads(last[0]) if last else None
+        timestamp = common.now()
+        if last and (not last[1] or timestamp - previous["time"] < NATIVE_INTERVAL):
+            return
+        sources = _native_sources(output, record["attempt"])
+        if not sources:
+            return
+        folder = next(iter(sources)).parent
+        with open(folder / "progress.json", "rb", opener=_open_native) as reader:
+            progress = json.loads(reader.read(1024 * 1024 + 1))
+        step = progress.get("epoch") if isinstance(progress, dict) else None
+        if type(step) is not int or not 0 <= step <= 2**53 - 1 or (previous and step <= previous["step"]):
+            return
+        if sum(info[1] for info in sources.values()) >= MAX_CHECKPOINT:
+            raise ValueError("Native checkpoint exceeds transfer limit")
+        cache = common.safe_child(self.root, "execution-cache/" + record["id"])
+        cache.mkdir(parents=True, exist_ok=True)
+        temporary = common.safe_child(cache, "native.copying")
+        try:
+            with zipfile.ZipFile(temporary, "w") as archive:
+                for path, expected in sources.items():
+                    with open(path, "rb", opener=_open_native) as source, archive.open(path.name, "w", force_zip64=True) as dest:
+                        info = os.fstat(source.fileno())
+                        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or (
+                                info.st_ino, info.st_size, info.st_mtime_ns) != expected:
+                            return
+                        remaining = info.st_size
+                        while remaining:
+                            block = source.read(min(remaining, 1024 * 1024))
+                            if not block or self.stop.is_set():
+                                return
+                            dest.write(block)
+                            remaining -= len(block)
+            if sources != _native_sources(output, record["attempt"]):
+                return
+            digest = common.sha256_file(temporary, cancelled=self.stop.is_set)
+            manifest = checkpoint({"path": "native-backup.zip", "backup_only": True,
+                                   "size": temporary.stat().st_size, "sha256": digest,
+                                   "step": step, "time": timestamp}, allow_backup=True)
+            target = common.safe_child(cache, digest)
+            os.replace(temporary, target)
+            with db:
+                db.execute("INSERT OR IGNORE INTO execution_checkpoint_outbox"
+                           "(job_id,generation,attempt,sha256,manifest,path) VALUES(?,?,?,?,?,?)",
+                           (*identity, digest, json.dumps(manifest), str(target)))
+        finally:
+            temporary.unlink(missing_ok=True)
 
     def _upload(self, db, record):
         row = db.execute("SELECT * FROM execution_checkpoint_outbox WHERE job_id=? AND generation=? AND attempt=? AND complete=0 ORDER BY rowid LIMIT 1",
@@ -131,6 +224,9 @@ class ExecutionTransfer:
                        (offset, int(bool(response.get("complete"))), row["job_id"], row["generation"], row["attempt"], row["sha256"]))
         if response.get("complete"):
             self._meta(db, "last_checkpoint_received_at", common.now())
+            if manifest.get("backup_only"):
+                # The frozen transport copy is disposable only after verification.
+                common.safe_child(self.root, "execution-cache/" + row["job_id"] + "/" + row["sha256"]).unlink(missing_ok=True)
 
     def _restore(self, db, record):
         manifest = record.get("resume_checkpoint")

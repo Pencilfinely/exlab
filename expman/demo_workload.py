@@ -43,6 +43,10 @@ def main():
         with checkpoint.open(encoding="utf-8") as stream:
             saved = json.load(stream)
         start = saved["step"]
+        # Handoff can race the last step. The new attempt has no more work
+        # in that case, but still needs the actual final metrics for delivery.
+        if start == steps and "metrics" in saved:
+            run.metric(start, **saved["metrics"])
         # This demo consumes one RNG draw per completed step.
         for _ in range(start):
             rng.random()
@@ -55,8 +59,9 @@ def main():
             return 75
         time.sleep(delay)
         loss = 1 / step + rng.random() * 0.01
-        run.metric(step, loss=loss, score=1 - min(loss, 1))
-        _atomic(run.output / "checkpoints" / "latest.json", {"step": step})
+        metrics = {"loss": loss, "score": 1 - min(loss, 1)}
+        run.metric(step, **metrics)
+        _atomic(run.output / "checkpoints" / "latest.json", {"step": step, "metrics": metrics})
         run.publish_checkpoint("checkpoints/latest.json", step)
         print(f"demo step={step}/{steps} loss={loss:.6f}", flush=True)
     run.finish({"kind": "synthetic-demo", "steps": steps, "seed": run.params.get("seed", 42)})

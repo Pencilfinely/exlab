@@ -560,7 +560,9 @@ function renderScheduling(id,scheduling={mode:'auto'},priority=0,planning,spec){
     if(note){
       const fixedNode=mode.value==='manual'||mode.value==='assisted'&&choices.querySelectorAll('[data-control="candidate"]:checked').length===1;
       const gpuLocked=!!gpuDetails.querySelector('[data-control="gpu"]:checked');
-      note.textContent=fixedNode?'当前只允许一台算力机。选半自动并填写优先节点，可让备用节点接手。':
+      const projectRestart=spec?.project_bundle_id&&spec.resume_supported===false&&spec.result_delivery?.mode==='lightweight';
+      note.textContent=projectRestart&&(fixedNode||gpuLocked)?'首次分配按所选设备执行。可安全换卡的项目默认允许失联后换机重跑，请在预览中核对备用节点。':
+        fixedNode?'当前只允许一台算力机。选半自动并填写优先节点，可让备用节点接手。':
         gpuLocked?'接管节点也必须有一张列入允许范围的显卡。':'';
     }
   }

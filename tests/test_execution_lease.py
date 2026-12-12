@@ -1,8 +1,14 @@
+import json
+import sqlite3
 import time
+import zipfile
 import unittest
+from contextlib import closing
 from unittest.mock import patch
 
 from expman import common, execution_lease, lease_guard
+from expman.agent import Agent
+from expman.__main__ import node_config
 from expman.scheduler import choose_assignment
 from expman.hub import Hub
 from tests import test_dynamic_compute as dynamic
@@ -104,7 +110,7 @@ class LeaseTests(unittest.TestCase):
         turned_off = {**spec, "planning": {"restart_on_loss": False}}
         self.assertNotIn("lease_seconds", choose_assignment(turned_off, capable_nodes, {})["spec"]["planning"])
 
-    def pinned_job(self):
+    def pinned_job(self, *, project=False):
         image = "example@sha256:" + "b" * 64
         repo = "https://example.test/repo.git"
         self.snaps = {}
@@ -119,9 +125,107 @@ class LeaseTests(unittest.TestCase):
                 "command": ["python", "train.py"], "environments": [{"profile": "gpu", "image": image}],
                 "resume_supported": False, "params": {"expected_gpu": "GPU-a", "seed": 7},
                 "scheduling": {"mode": "manual", "node_ids": ["a"], "gpu_uuids": ["GPU-a"]}}
+        if project:
+            spec.update(project_bundle_id="c" * 64, experiment_id="trial")
+            for node, snap in self.snaps.items():
+                snap["capabilities"].extend([execution_lease.CAPABILITY, execution_lease.RESTART_CAPABILITY])
+                snap["task_templates"] = [spec]
+                self.sync(node, snap=snap)
         job = self.hub.submit({"spec": spec, "request_id": "pinned"})["ids"][0]
         self.sync("a", [self.report(job)], self.snaps["a"])
         return job
+
+    def test_pinned_project_rebinds_after_lease_and_rejects_old_execution(self):
+        job = self.pinned_job(project=True)
+        first = self.hub.job(job)
+        self.assertEqual(first["node_id"], "a")
+        self.assertEqual(first["recovery"]["lease"]["seconds"], 1800)
+        preview = self.hub.scheduling_preview({"spec": first["spec"]})["allocations"][0]["recovery"]
+        self.assertEqual((preview["mode"], preview["backup_node_id"]), ("restart", "b"))
+        self.hub.db.execute("UPDATE nodes SET last_seen=0 WHERE id='a'")
+        self.sync("b", snap=self.snaps["b"])
+        self.assertEqual(self.hub.job(job)["generation"], 1)
+        self.expire(job)
+        self.hub.poll_execution_leases()
+        new = self.hub.job(job)
+        self.assertEqual((new["node_id"], new["generation"], new["attempt"]), ("b", 2, 2))
+        self.assertEqual(new["spec"]["params"], {"expected_gpu": "GPU-b", "seed": 7})
+        self.assertEqual(new["recovery"]["lease"]["seconds"], 1800)
+        reply = self.sync("a", [self.report(job, seq=2, state="succeeded")], self.snaps["a"])
+        self.assertIn({"id": job, "generation": 1}, reply["retired"])
+        self.assertEqual(self.hub.job(job)["state"], "assigned")
+
+    def test_pinned_project_opt_out_is_durable_and_unsafe_rebinding_is_excluded(self):
+        job = self.pinned_job(project=True)
+        spec = dict(self.hub.job(job)["spec"])
+        spec.pop("planning")
+        for plan in ({"migrate": False}, {"restart_on_loss": False}):
+            self.assertIsNone(self.hub._project_fallback(dict(spec, planning=plan)))
+        self.assertIsNone(self.hub._project_fallback(dict(spec, params={"expected_gpu": "GPU-other"})))
+        self.hub.configure_fallback({"job_id": job, "generation": 1, "seconds": None, "project": True})
+        other = self.hub.submit({"spec": spec, "request_id": "opted-out"})["ids"][0]
+        self.assertIsNone(self.hub.job(other)["recovery"]["fallback_seconds"])
+        self.assertIsNone(self.hub.job(other)["recovery"]["lease"])
+
+    def test_demo_handoff_after_last_step_preserves_reported_metrics(self):
+        from expman import demo_workload
+        with patch.object(demo_workload, "Run") as factory, patch.object(demo_workload, "parent_alive", return_value=True):
+            run = factory.return_value
+            run.resuming = False
+            run.output = self.root
+            run.params = {"steps": 1, "delay": 0}
+            run.should_stop.return_value = False
+            self.assertEqual(demo_workload.main(), 0)
+            final = run.metric.call_args
+            run.metric.reset_mock()
+            run.resuming = True
+            run.checkpoint.return_value = self.root / "checkpoints" / "latest.json"
+            self.assertEqual(demo_workload.main(), 0)
+            run.metric.assert_called_once_with(*final.args, **final.kwargs)
+
+    def test_native_backup_round_trip_is_bounded_and_never_used_as_a_resume_grant(self):
+        job = self.pinned_job(project=True)
+        record = self.hub.job(job)
+        config = self.root / "node.json"
+        common.atomic_json(config, node_config("a", "http://127.0.0.1:9", "test", self.root / "node", True))
+        with closing(Agent(config)) as agent:
+            self.check_native_backup(agent, record)
+        self.expire(job)
+        self.hub.poll_execution_leases()
+        replacement = self.hub.job(job)
+        self.assertEqual(replacement["node_id"], "b")
+        self.assertIsNone(replacement["resume_checkpoint"])
+
+    def check_native_backup(self, agent, record):
+        job = record["id"]
+        lane = agent.execution_transfer
+        lane.native_backups = True
+        db = agent.db
+        db.row_factory = sqlite3.Row
+        output = agent.root / "runs" / job / "work-attempt-1" / "run_output"
+        output.mkdir(parents=True)
+        def send(endpoint, payload):
+            self.assertEqual(endpoint, "/api/execution/checkpoints")
+            return self.hub.upload_execution_checkpoint("a", payload)
+        with patch.object(lane, "_request", side_effect=send), patch("expman.execution_transfer.NATIVE_INTERVAL", 0):
+            for step in range(1, 4):
+                (output / "latest.pt").write_bytes(bytes([step]) * 600000)
+                common.atomic_json(output / "progress.json", {"epoch": step})
+                lane._freeze(db, record)
+                lane._upload(db, record)
+                self.assertEqual(len(self.hub.job(job)["execution_checkpoints"]), step - 1)
+                lane._upload(db, record)
+                lane._freeze(db, record)
+        copies = self.hub.job(job)["execution_checkpoints"]
+        self.assertEqual(sorted(x["manifest"]["step"] for x in copies), [2, 3])
+        folder = self.hub.root / "execution-checkpoints" / job
+        self.assertEqual(len(list(folder.iterdir())), 2)
+        for entry in copies:
+            manifest = entry["manifest"]
+            self.assertTrue(manifest["backup_only"])
+            with zipfile.ZipFile(folder / manifest["sha256"]) as archive:
+                self.assertEqual(json.loads(archive.read("progress.json"))["epoch"], manifest["step"])
+                self.assertEqual(archive.read("latest.pt"), bytes([manifest["step"]]) * 600000)
 
     def test_confirmed_legacy_reboot_restarts_once_on_original_card(self):
         job = self.pinned_job()
@@ -149,7 +253,6 @@ class LeaseTests(unittest.TestCase):
     def test_project_fallback_applies_to_future_submissions_and_respects_opt_out(self):
         job = self.pinned_job()
         spec = dict(self.hub.job(job)["spec"], project_bundle_id="a" * 64)
-        import json
         self.hub.db.execute("UPDATE jobs SET spec=? WHERE id=?", (json.dumps(spec), job))
         self.hub.configure_fallback({"job_id": job, "generation": 1, "seconds": 900, "project": True})
         preview = self.hub.scheduling_preview({"spec": spec})["allocations"][0]["recovery"]

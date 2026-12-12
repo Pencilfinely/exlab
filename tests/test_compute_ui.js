@@ -57,6 +57,8 @@ async function main(){
   assert.equal(restart.value,'default');assert.equal(compute.readPlanning(outage),undefined);
   restart.value='on';assert.equal(compute.readPlanning(outage).restart_on_loss,true);
   restart.value='off';assert.equal(compute.readPlanning(outage).restart_on_loss,false);
+  compute.renderExecution({...job,attempt:2,execution_checkpoints:[{attempt:2,manifest:{backup_only:true,step:203,size:1048576}}]},ctx);
+  assert.ok(panel.all().some(item=>item.textContent?.includes('原生断点已备份至中控 · 第 203 轮')));
   const recoveryPreview=node('div');
   compute.renderRecoveryPreview(recoveryPreview,{mode:'restart',lease_seconds:1800,backup_node_id:'b',restrictions:['限制']},node);
   assert.match(recoveryPreview.children[0].textContent,/从头重跑.*1800.*当前可接手：b/);

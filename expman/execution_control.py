@@ -16,15 +16,18 @@ import time
 from .common import now, safe_child, sha256_file
 from .compute_policy import number
 from .scheduler import choose_assignment
-from .execution_lease import CAPABILITY as LEASE_CAPABILITY
+from .execution_lease import CAPABILITY as LEASE_CAPABILITY, DEFAULT_SECONDS
 
 CAPABILITY = "execution-state-v1"
 CHUNK = 512 * 1024
 MAX_CHECKPOINT = 64 * 1024**3
 
 
-def checkpoint(value):
-    if not isinstance(value, dict) or set(value) - {"path", "sha256", "size", "step", "time"}:
+def checkpoint(value, *, allow_backup=False):
+    fields = {"path", "sha256", "size", "step", "time"}
+    if allow_backup and isinstance(value, dict) and value.get("backup_only") is True:
+        fields.add("backup_only")
+    if not isinstance(value, dict) or set(value) - fields:
         raise ValueError("Invalid execution checkpoint")
     from .result_protocol import relative
     relative(value.get("path"))
@@ -160,9 +163,23 @@ class ExecutionControlHubMixin:
         return row[0] if row else None
 
     def _project_fallback(self, spec):
+        if not spec.get("project_bundle_id"):
+            return None
         row = self.db.execute("SELECT seconds FROM project_fallbacks WHERE bundle=?",
                               (spec.get("project_bundle_id"),)).fetchone()
-        return row[0] if row else None
+        if row is not None:
+            # A saved zero is a durable project opt-out, distinct from no preference.
+            return row[0] or None
+        scheduling = spec.get("scheduling", {})
+        nodes = scheduling.get("node_ids", [])
+        cards = scheduling.get("gpu_uuids", [])
+        # A single initial device is common in imported harnesses. Keep explicit
+        # multi-device allowlists intact and only relax a portable job on failure.
+        if len(nodes) > 1 or len(cards) > 1 or not (nodes or cards):
+            return None
+        if portable_restart(spec) is not None:
+            return spec.get("planning", {}).get("lease_seconds", DEFAULT_SECONDS)
+        return None
 
     def _inherit_fallback(self, job_id, spec):
         seconds = self._project_fallback(spec)
@@ -202,10 +219,7 @@ class ExecutionControlHubMixin:
                 bundle = json.loads(row["spec"]).get("project_bundle_id")
                 if not bundle:
                     raise ValueError("任务没有关联项目版本")
-                if seconds is None:
-                    self.db.execute("DELETE FROM project_fallbacks WHERE bundle=?", (bundle,))
-                else:
-                    self.db.execute("INSERT OR REPLACE INTO project_fallbacks VALUES (?,?)", (bundle, seconds))
+                self.db.execute("INSERT OR REPLACE INTO project_fallbacks VALUES (?,?)", (bundle, seconds or 0))
             self._event(row["id"], "recovery_configured", {"seconds": seconds, "project": payload.get("project", False)})
             self._assign()
             return {"seconds": seconds}
@@ -424,7 +438,8 @@ class ExecutionControlHubMixin:
                             or ((reboot or fallback) and restartable(spec) and row["state"] != "failed"))
             if (fence or reboot) and not restarts:
                 saved = self.db.execute("SELECT manifest FROM execution_checkpoint_uploads WHERE job_id=? AND generation<=? "
-                                        "AND attempt<=? AND complete=1 ORDER BY generation DESC,attempt DESC,"
+                                        "AND attempt<=? AND complete=1 AND json_extract(manifest,'$.backup_only') IS NULL "
+                                        "ORDER BY generation DESC,attempt DESC,"
                                         "json_extract(manifest,'$.step') DESC,received DESC LIMIT 1",
                                         (row["id"], row["generation"], row["attempt"])).fetchone()
                 manifest = saved[0] if saved else row["resume_checkpoint"]
@@ -502,11 +517,40 @@ class ExecutionControlHubMixin:
             if node["id"] == target:
                 node["queued_work_seconds"] = node.get("queued_work_seconds", 0) + duration_estimate(assignment["spec"], node)
 
+    def _confirm_checkpoint(self, key, manifest):
+        job_id, attempt, digest = key
+        obsolete = []
+        with self.transaction():
+            self.db.execute("UPDATE execution_checkpoint_uploads SET complete=1,received=? "
+                            "WHERE job_id=? AND attempt=? AND sha256=?", (now(), *key))
+            self._event(job_id, "checkpoint_received", {"attempt": attempt, "sha256": digest, "size": manifest["size"]})
+            if manifest.get("backup_only"):
+                # Retain two verified native snapshots per attempt. Never evict
+                # algorithm-published resume data or an in-flight Center snapshot.
+                older = self.db.execute(
+                    "SELECT sha256 FROM execution_checkpoint_uploads WHERE job_id=? AND attempt=? "
+                    "AND complete=1 AND json_extract(manifest,'$.backup_only')=1 "
+                    "ORDER BY received DESC,rowid DESC LIMIT -1 OFFSET 2", (job_id, attempt)).fetchall()
+                for (old,) in older:
+                    self.db.execute("DELETE FROM execution_checkpoint_uploads WHERE job_id=? AND attempt=? AND sha256=?",
+                                    (job_id, attempt, old))
+                    obsolete.append(old)
+            else:
+                self._assign()
+        with self.lock:
+            for old in obsolete:
+                path = f"execution-checkpoints/{job_id}/{old}"
+                if path in (getattr(self, "center_file_manifest", None) or {}) or self.db.execute(
+                        "SELECT 1 FROM execution_checkpoint_uploads WHERE job_id=? AND sha256=?", (job_id, old)).fetchone():
+                    continue
+                safe_child(self.root, path).unlink(missing_ok=True)
+        return {"offset": manifest["size"], "complete": True, "manifest": manifest}
+
     def upload_execution_checkpoint(self, node_id, payload):
         from .hub import APIError, _integer
         if not isinstance(payload, dict) or set(payload) != {"job_id", "attempt", "generation", "manifest", "offset", "data"}:
             raise ValueError("Invalid checkpoint upload")
-        manifest = checkpoint(payload["manifest"])
+        manifest = checkpoint(payload["manifest"], allow_backup=True)
         attempt = _integer(payload["attempt"], "attempt", 1)
         offset = _integer(payload["offset"], "offset")
         if not isinstance(payload["data"], str) or len(payload["data"]) > 4 * ((CHUNK + 2) // 3):
@@ -526,6 +570,8 @@ class ExecutionControlHubMixin:
             with self.lock:
                 row = self._find_job(payload["job_id"])
                 current_execution = self._execution_fence(row, node_id, payload["generation"])
+                if manifest.get("backup_only") and json.loads(row["spec"]).get("resume_supported") is not False:
+                    raise APIError(409, "Native backup requires a non-resumable job")
                 previous = self.db.execute("SELECT * FROM execution_checkpoint_uploads WHERE job_id=? AND attempt=? AND sha256=?", key).fetchone()
                 if previous and previous["generation"] != payload["generation"]:
                     raise APIError(403, "Checkpoint receipt belongs to a different execution generation")
@@ -542,10 +588,7 @@ class ExecutionControlHubMixin:
             partial = target.with_suffix(".partial")
             # Recover a crash between publishing immutable bytes and committing its receipt.
             if target.is_file() and target.stat().st_size == manifest["size"] and sha256_file(target) == manifest["sha256"]:
-                with self.transaction():
-                    self.db.execute("UPDATE execution_checkpoint_uploads SET complete=1,received=? WHERE job_id=? AND attempt=? AND sha256=?", (now(), *key))
-                    self._assign()
-                return {"offset": manifest["size"], "complete": True, "manifest": manifest}
+                return self._confirm_checkpoint(key, manifest)
             current = partial.stat().st_size if partial.exists() else 0
             if data and offset == current:
                 with partial.open("ab") as stream:
@@ -562,11 +605,7 @@ class ExecutionControlHubMixin:
                     partial.unlink()
                     raise APIError(409, "Checkpoint checksum mismatch; retry from offset zero")
                 os.replace(partial, target)
-                with self.transaction():
-                    self.db.execute("UPDATE execution_checkpoint_uploads SET complete=1,received=? WHERE job_id=? AND attempt=? AND sha256=?", (now(), *key))
-                    self._event(row["id"], "checkpoint_received", {"attempt": attempt, "sha256": key[2], "size": manifest["size"]})
-                    self._assign()
-                return {"offset": current, "complete": True, "manifest": manifest}
+                return self._confirm_checkpoint(key, manifest)
             return {"offset": current, "complete": False}
 
     def download_execution_checkpoint(self, node_id, payload):
