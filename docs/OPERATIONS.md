@@ -79,7 +79,9 @@ The example **E:/PythonProjects/SASRec_Original** lacks complete native training
 
 ## Resources and networking
 
-New projects allow GPU sharing. External programs using a GPU do not themselves prevent admission. Validate a short experiment, then edit node/GPU concurrency, CPU/RAM budgets and VRAM headroom under **Compute → Resource settings**. Single experiments and matrices can override their resources and sharing mode. Exclusive use applies only to experiments managed by this software. Admission checks current free resources and conservatively reserves existing experiments' declared budgets.
+New projects allow GPU sharing. External programs using a GPU do not themselves prevent admission. Validate a short experiment, then edit node/GPU concurrency, CPU/RAM budgets and VRAM headroom under **Compute → Resource settings**. Single experiments and matrices can override their resources and sharing mode. Exclusive use applies only to experiments managed by this software.
+
+GPUs share the node's system RAM budget. Two jobs requesting 7 GiB and 6 GiB need a budget of at least 13 GiB. The Compute page shows how much RAM another job can request. The worker checks both the remaining budget and available host memory after reserving room for running jobs to grow. Verified resident anonymous memory from local Docker cgroup v2 counters counts only once. If attribution fails, the worker reserves the full request. VRAM checks remain per GPU.
 Upgrades preserve existing settings; a node previously limited to one experiment can now be adjusted in the form. Offline updated nodes receive saved settings after reconnecting, with applied status shown after acknowledgement. Lower limits do not stop running experiments. Remote resource settings require both Center and Worker 0.4.3 or newer.
 Multi-GPU execution of a single experiment and automatic fastest-allocation selection are not implemented. Free VRAM is not free compute.
 

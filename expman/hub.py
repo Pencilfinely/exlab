@@ -148,7 +148,7 @@ def _snapshot(value):
         if not isinstance(template, dict) or 'token' in template or 'admin_token' in template:
             raise APIError(400, 'Invalid task template')
         validate_task(template)
-    for key in ("free_ram_mb", "disk_free_mb"):
+    for key in ("free_ram_mb", "disk_free_mb", "ram_admission_mb"):
         if value.get(key) is not None:
             _number(value[key], key)
     gpus = value.get("gpus", [])
@@ -161,7 +161,7 @@ def _snapshot(value):
         if not isinstance(identity, str) or not identity or len(identity) > 200 or identity in uuids:
             raise APIError(400, "GPU UUIDs must be nonempty and unique")
         uuids.add(identity)
-        for key in ("free_mb", "total_mb", "reserve_mb"):
+        for key in ("free_mb", "total_mb", "reserve_mb", "active_ram_mb"):
             if gpu.get(key) is not None:
                 _number(gpu[key], "GPU." + key)
         if "reserve_mb" in gpu and gpu["reserve_mb"] is None:

@@ -75,6 +75,27 @@ def eligible(task, snapshot):
                for gpu in snapshot.get("gpus", []))
 
 
+def ram_headroom(snapshot, active):
+    """MiB left for another task under both the policy and host limits."""
+    free = snapshot.get("free_ram_mb")
+    if not _valid_number(free) or free < 0:
+        return None
+    reserved = {}
+    for item in active:
+        gpu = item.get("gpu_uuid")
+        reserved[gpu] = reserved.get(gpu, 0) + item["spec"]["resources"]["ram_mb"]
+    total = sum(reserved.values())
+    # MemAvailable already excludes anonymous pages. Credit each verified
+    # allocation once, never external memory, file cache or another GPU's jobs.
+    resident = 0
+    for gpu in snapshot.get("gpus", []):
+        measured = gpu.get("active_ram_mb")
+        if type(measured) is int and measured > 0 and gpu.get("uuid"):
+            resident += min(measured, reserved.pop(gpu["uuid"], 0))
+    budget = snapshot.get("policy", {}).get("ram_budget_mb", 8192)
+    return max(0, min(budget - total, free - (total - resident)))
+
+
 def select_device(task, snapshot, active):
     if not eligible(task, snapshot):
         return None
@@ -83,20 +104,17 @@ def select_device(task, snapshot, active):
     if len(active) >= policy.get("max_running", 2):
         return None
     used_cpu = sum(item["spec"]["resources"]["cpu"] for item in active)
-    used_ram = sum(item["spec"]["resources"]["ram_mb"] for item in active)
     if used_cpu + resources["cpu"] > policy.get("cpu_budget", 4):
         return None
-    if used_ram + resources["ram_mb"] > policy.get("ram_budget_mb", 8192):
-        return None
     if task["backend"] == "demo":
+        used_ram = sum(item["spec"]["resources"]["ram_mb"] for item in active)
+        if used_ram + resources["ram_mb"] > policy.get("ram_budget_mb", 8192):
+            return None
         return {"gpu_uuid": None, "environment": None}
-    free_ram, disk = snapshot.get("free_ram_mb"), snapshot.get("disk_free_mb")
-    if not _valid_number(free_ram) or not _valid_number(disk):
+    headroom, disk = ram_headroom(snapshot, active), snapshot.get("disk_free_mb")
+    if headroom is None or not _valid_number(disk):
         return None
-    # Free memory includes external processes. Without per-task attribution the
-    # current usage of our active tasks may be zero, so reserve their full RAM
-    # budgets for growth even if this also counts some already allocated memory.
-    if free_ram - used_ram < resources["ram_mb"] or disk < policy.get("min_disk_free_mb", 1024):
+    if headroom < resources["ram_mb"] or disk < policy.get("min_disk_free_mb", 1024):
         return None
     profiles = snapshot.get("profiles", {})
     candidates = []

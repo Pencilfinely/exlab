@@ -169,6 +169,29 @@ class NodePolicyTests(unittest.TestCase):
         self.assertEqual(snapshot['policy']['cpu_budget'], 2)
         self.assertEqual(snapshot['policy']['ram_budget_mb'], 4096)
 
+    def test_owned_container_memory_is_capped_and_resampled_before_admission(self):
+        record = {'id': 'a' * 32, 'state': 'running', 'gpu_uuid': 'GPU-enabled', 'container_name': 'training',
+                  'spec': {'backend': 'docker', 'resources': {'ram_mb': 7168}}, 'attempt': 1}
+        labels = {'expman.job': record['id'], 'expman.node': 'other'}
+        container = {'Id': 'c' * 64, 'State': {'Running': True}, 'Config': {'Labels': labels}}
+        def inspect(argv, **kwargs):
+            return subprocess.CompletedProcess(argv, 0, json.dumps([container]), '')
+        with patch.object(self.agent, '_exec', side_effect=inspect):
+            with self.assertRaises(ValueError):
+                self.agent._reconcile(record)
+            self.assertFalse(self.agent._running_containers)
+            labels['expman.node'] = 'worker'
+            self.agent._reconcile(record)
+        with patch('expman.agent._container_anon_mb', side_effect=[9000, 323, 0]):
+            self.assertEqual(self.snapshot()['gpus'][0]['active_ram_mb'], 7168)
+            snap = self.snapshot()
+            snap['policy']['ram_budget_mb'] = 13312
+            snap['free_ram_mb'] = 12989
+            self.assertEqual(scheduler.ram_headroom(snap, [record]), 6144)
+            self.assertEqual(self.snapshot()['gpus'][0]['active_ram_mb'], 0)
+        self.sync()
+        self.assertEqual(self.hub.state()['nodes'][0]['snapshot']['ram_admission_mb'], 8192)
+
     def test_reduced_limits_block_next_start_without_changing_running_task(self):
         self.hub.set_node_policy(self.request())
         self.sync()

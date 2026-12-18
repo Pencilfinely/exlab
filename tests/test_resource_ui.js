@@ -99,6 +99,19 @@ check('invalid edited resource values cannot silently submit an older valid draf
   }
 });
 
+check('live system RAM headroom is distinct from free memory and absent on older workers', () => {
+  const env = nodeContext(), current = env.state.nodes[0];
+  function summary() {
+    env.render();
+    return env.$('nodes').children[0].children.map(el => el.textContent).join(' ');
+  }
+  assert.doesNotMatch(summary(), /新任务可申请/);
+  Object.assign(current.snapshot, {ram_admission_mb: 0, free_ram_mb: 12989});
+  assert.match(summary(), /系统内存 · 新任务可申请 0 MiB · 当前空闲 12989 MiB/);
+  current.online = false;
+  assert.doesNotMatch(summary(), /新任务可申请/);
+});
+
 check('node polling keeps input elements, keyboard focus, values, and feedback intact', () => {
   const env = nodeContext(), input = env.nodeResourceEditor.inputs.gpu_policy['GPU-A'].max_jobs;
   change(input, 4); input.focus(); env.inlineFeedback('node-resource-feedback', 'Saved feedback');

@@ -122,6 +122,30 @@ class GPUSharingTests(unittest.TestCase):
         self.snapshot["free_ram_mb"] = 7999
         self.assertIsNone(select_device(task, self.snapshot, active))
 
+    def test_two_cards_credit_only_resident_ram_without_relaxing_node_or_gpu_limits(self):
+        task = gpu_task(5500, True)
+        task["resources"]["ram_mb"] = 6144
+        active = [self.active(gpu="GPU-2", ram=7168, exclusive=True)]
+        self.snapshot["policy"]["ram_budget_mb"] = 13312
+        self.snapshot["free_ram_mb"] = 12989
+        busy = dict(self.snapshot["gpus"][0], uuid="GPU-2")
+        self.snapshot["gpus"].append(busy)
+        self.snapshot["gpus"][0]["active_ram_mb"] = 4096
+        for invalid in (None, -1, True, "323", 322):
+            busy["active_ram_mb"] = invalid
+            self.assertIsNone(select_device(task, self.snapshot, active))
+        busy["active_ram_mb"] = 323
+        self.assertEqual(select_device(task, self.snapshot, active)["gpu_uuid"], "GPU-1")
+        self.snapshot["policy"]["ram_budget_mb"] = 13311
+        self.assertIsNone(select_device(task, self.snapshot, active))
+        self.snapshot["policy"]["ram_budget_mb"] = 13312
+        busy["active_ram_mb"] = 10000
+        self.snapshot["free_ram_mb"] = 6143
+        self.assertIsNone(select_device(task, self.snapshot, active))
+        self.snapshot["free_ram_mb"] = 6144
+        self.snapshot["gpus"][0]["free_mb"] = 7499
+        self.assertIsNone(select_device(task, self.snapshot, active))
+
     def test_unknown_memory_and_insufficient_disk_never_admit_a_gpu_task(self):
         for target, field in ((self.snapshot, "free_ram_mb"),
                               (self.snapshot["gpus"][0], "free_mb")):

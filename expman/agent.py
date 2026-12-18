@@ -172,6 +172,20 @@ def _total_ram_mb():
     return _ram_mb(total=True)
 
 
+def _container_anon_mb(container_id, *, cgroups=Path("/sys/fs/cgroup")):
+    """Read the owned Docker cgroup by full ID, even across WSL PID namespaces."""
+    if not isinstance(container_id, str) or not re.fullmatch(r"[0-9a-f]{64}", container_id):
+        return 0
+    for group in (cgroups / "docker" / container_id, cgroups / "system.slice" / f"docker-{container_id}.scope"):
+        try:
+            for field in (group / "memory.stat").read_text().splitlines():
+                if field.startswith("anon "):
+                    return max(0, int(field[5:])) // (1024 * 1024)
+        except (OSError, ValueError):
+            continue
+    return 0
+
+
 class Agent:
     @classmethod
     def inspect_config(cls, config_path):
@@ -248,6 +262,7 @@ class Agent:
         """)
         self.db.commit()
         self.processes = {}
+        self._running_containers = {}
         self.boot_id, self.boot_started_at = _linux_boot()
         self.online = False
         self.last_error = None
@@ -477,6 +492,12 @@ class Agent:
         raise failure or RuntimeError('No Center address available')
 
     def snapshot(self, *, reuse_hardware=False):
+        # Re-read counters even when reusing GPU inventory. Only containers
+        # whose ownership was verified this tick may offset their reservation.
+        resident = {}
+        for gpu, identity, budget in getattr(self, "_running_containers", {}).values():
+            measured = min(budget, _container_anon_mb(identity))
+            resident[gpu] = resident.get(gpu, 0) + measured
         policy = copy.deepcopy(self.config.get("policy", {}))
         if self.mode == "drain":
             policy["run_enabled"] = False
@@ -564,6 +585,7 @@ class Agent:
                     for pattern in self.config["profiles"][key].get("gpu_name_patterns", [])
                     if isinstance(pattern, str) and pattern)]
                 result["gpus"].append({"uuid": gpu_uuid, "name": name, "total_mb": total_mb,
+                    "active_ram_mb": resident.get(gpu_uuid, 0),
                     "free_mb": free_mb, "reserve_mb": configured.get("reserve_mb", 2048),
                     "max_jobs": configured.get("max_jobs", 1), "profiles": gpu_profiles,
                     "local_enabled": (isinstance(configured.get("max_jobs", 1), int)
@@ -678,9 +700,13 @@ class Agent:
         return report
 
     def _sync(self, snapshot):
+        active = self.records(ACTIVE)
+        snapshot["ram_admission_mb"] = scheduler.ram_headroom(snapshot, active)
         # Timing advances even when a workload has not emitted fresh metrics.
         # Persist a fresh sequence so the Hub can accept each duration sample.
-        for record in self.records(("running",)):
+        for record in active:
+            if record["state"] != "running":
+                continue
             if record["spec"]["backend"] == "docker" and self._previous_boot(record):
                 continue  # Keep the last live observation while the rebooted engine is unavailable.
             if "_timing" in record:
@@ -1176,6 +1202,8 @@ class Agent:
             self._exec(["docker", "start", record["container_name"]], timeout=60)
             self._save(record, state="running", detail="Recovered existing created container")
         elif state.get("Running"):
+            self._running_containers[record["id"]] = (
+                record.get("gpu_uuid"), container.get("Id"), record["spec"]["resources"]["ram_mb"])
             # Recovery can find a live process while the durable intent still
             # says starting. Enter running before any stop/metrics persistence
             # so this execution segment is closed only after confirmed exit.
@@ -1379,6 +1407,7 @@ class Agent:
         if exiting():
             return result()
         self._poll_preparation()
+        self._running_containers.clear()
         for record in self.records(ACTIVE):
             if exiting():
                 return result()

@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from expman import common
-from expman.agent import Agent, run
+from expman.agent import Agent, run, _container_anon_mb
 from tests.support import temporary_directory
 
 
@@ -40,6 +40,20 @@ class AgentTests(unittest.TestCase):
         self.agent._save(record)
         self.agent._output(record).mkdir(parents=True, exist_ok=True)
         return record
+
+    def test_container_ram_requires_matching_cgroup_and_excludes_cache(self):
+        identity = "c" * 64
+        groups = self.folder / "groups"
+        self.assertEqual(_container_anon_mb(identity, cgroups=groups), 0)
+        for suffix in ("system.slice/docker-" + identity + ".scope", "docker/" + identity):
+            path = groups / suffix
+            path.mkdir(parents=True)
+            stats = path / "memory.stat"
+            stats.write_text("file 838860800\nanon 3145729\nanon_thp 2097152\n")
+            self.assertEqual(_container_anon_mb(identity, cgroups=groups), 3)
+            self.assertEqual(_container_anon_mb("d" * 64, cgroups=groups), 0)
+            stats.write_text("anon invalid\n")
+            self.assertEqual(_container_anon_mb(identity, cgroups=groups), 0)
 
     def test_single_agent_lock_released_on_close(self):
         with self.assertRaises(RuntimeError):
