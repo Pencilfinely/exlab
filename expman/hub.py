@@ -934,7 +934,14 @@ class Hub(ExecutionControlHubMixin, ComputePolicyHubMixin, ResultHubMixin, Matri
             if "execution-state-v1" in capabilities:
                 response["execution_protocol"] = 1
                 response["native_checkpoint_backups"] = True
-                response["retired"] = [dict(row) for row in self.db.execute("SELECT job_id AS id,generation FROM execution_owners WHERE node_id=? AND last_attempt IS NOT NULL", (node_id,))]
+                response["retired"] = []
+                for job_id, generation, state in self.db.execute(
+                        "SELECT o.job_id,o.generation,j.state FROM execution_owners o JOIN jobs j ON j.id=o.job_id "
+                        "WHERE o.node_id=? AND o.last_attempt IS NOT NULL", (node_id,)):
+                    retired = {"id": job_id, "generation": generation}
+                    if state in ("succeeded", "canceled"):
+                        retired["finished"] = True
+                    response["retired"].append(retired)
             return response
 
     @staticmethod

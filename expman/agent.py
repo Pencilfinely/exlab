@@ -787,8 +787,9 @@ class Agent:
                     if record["state"] in ACTIVE:
                         if record.get("stop_at") is None:
                             self._command(record, "stop", record.get("command_ack", 0))
-                    else:
-                        self._save(record, execution_retired=True)
+                    elif not record.get("execution_retired") or (
+                            retired.get("finished") and not record.get("execution_finished")):
+                        self._save(record, execution_retired=True, execution_finished=bool(retired.get("finished")))
             for job in response.get("jobs", []):
                 if not re.fullmatch(r"[0-9a-f]{32}", str(job.get("id", ""))):
                     continue

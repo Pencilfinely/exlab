@@ -541,6 +541,7 @@ class DynamicComputeHTTPTests(unittest.TestCase):
                 self.assertTrue(record['resume_from_checkpoint'])
                 self.assertTrue(record['checkpoint_restored'])
                 pump(lambda: hub.db.execute('SELECT COUNT(*) FROM experiment_results WHERE job_id=? AND attempt=2', (job,)).fetchone()[0] == 1)
+                pump(lambda: any(item.get("execution_finished") for item in agents[0].records() if item["id"] == job))
                 hub.reclaim_checkpoints()
                 self.assertEqual(hub.job(job)['execution_checkpoints'], [])
                 self.assertNotIn('execution_state', result_protocol.envelope(record, {}, 'default', 'b', common.now()))

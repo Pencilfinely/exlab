@@ -327,7 +327,8 @@ class ExecutionTransfer:
                             if self.stop.is_set():
                                 break
                             try:
-                                finished = record.get("state") in ("succeeded", "canceled")
+                                finished = (record.get("state") in ("succeeded", "canceled")
+                                            or bool(record.get("execution_retired") and record.get("execution_finished")))
                                 identity = (record["id"], record.get("generation"), finished)
                                 if identity not in cleaned:
                                     self._clean_cache(db, record["id"], finished)

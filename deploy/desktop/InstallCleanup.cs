@@ -99,7 +99,14 @@ namespace ExperimentManagerDesktop {
                 if(!match.Success||UpdateService.CompareVersions(match.Groups[1].Value,version)>=0)continue;
                 InstallLayout.Direct(path);
                 var info=FileVersionInfo.GetVersionInfo(path);
-                if(Path.GetFileName(path).StartsWith("ExperimentManager-")) {
+                // Both names shipped the same binaries before 0.5.2 introduced version resources.
+                string release=match.Groups[1].Value;
+                if(release=="0.5.0"||release=="0.5.1") {
+                    string digest=release=="0.5.0"
+                        ? (App.Worker?"e724f76b6a30c451c56fa941bfcb4745400d839059898dd593a550a19daa6960":"3d2ad02f5aea223a8d9dbc7104c0bfed01bddeb13d5f9beda24be866a0e620b1")
+                        : (App.Worker?"13941d505472b54792c47f96900ca18fd2d95d6cf13b6599f5db3ea72ec27695":"4770d04535d937c8e4137486ffe29736a21279a4f3ce7347b85f263b8765769a");
+                    if(!InstallLayout.Matches(path,digest))continue;
+                } else if(Path.GetFileName(path).StartsWith("ExperimentManager-")) {
                     if(AssemblyName.GetAssemblyName(path).Name!=Path.GetFileNameWithoutExtension(path))continue;
                 } else if(info.ProductName!="ExLab"||info.FileVersion!=match.Groups[1].Value+".0"||info.FileDescription!=App.Title)continue;
                 long size=new FileInfo(path).Length;
