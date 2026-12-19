@@ -67,7 +67,7 @@ async function main(){
   const box=node('div');compute.renderNode(box,{id:'old',snapshot:{capabilities:[]}},ctx);
   assert.equal(box.all().filter(x=>x.tagName==='BUTTON').length,3);assert.equal(box.all().find(x=>x.textContent==='节点长期设置').disabled,true);
   calls=[];const legacy=compute.pauseEditor({id:'old',mode:'run',snapshot:{capabilities:[]}},ctx).children[0];
-  assert.equal(legacy.all().filter(x=>x.type==='radio'&&x.disabled).length,2);
+  assert.equal(legacy.all().filter(x=>x.type==='radio'&&x.disabled).length,3);
   await legacy.onsubmit(event);assert.equal(calls[0][0],'/api/node-mode');assert.equal(calls[0][1].mode,'drain');
   console.log('PASS older workers retain simple admission pause with unsupported stop/release disabled');
   calls=[];const windows=node('div');
@@ -112,8 +112,12 @@ async function main(){
   assert.equal(compute.nodeState(dormant).label,'正在恢复运行环境');
   console.log('PASS cold Windows host ignores stale availability and sends a separate activation request');
   const modern={id:'70ti',mode:'drain',compute_policy:original,snapshot:{capabilities:['dynamic-compute-v1','compute-control-v2']}};
+  calls=[];const queueForm=compute.pauseEditor(modern,ctx).children[0],queueSelect=queueForm.all().find(x=>x.dataset.pauseMode==='drain_release');
+  queueSelect.onchange();await queueForm.onsubmit(event);
+  assert.equal(calls[0][1].policy.mode,'drain_release');assert.equal(calls[0][1].policy.until,null);
+  assert.ok(queueForm.all().some(x=>x.textContent.includes('首个实验结束')));
   calls=[];const stopForm=compute.pauseEditor(modern,ctx).children[0],stopSelect=stopForm.all().find(x=>x.dataset.pauseMode==='stop');
-  assert.equal(calls.length,0);assert.equal(stopForm.all().filter(x=>x.type==='radio').length,3);stopSelect.onchange();
+  assert.equal(calls.length,0);assert.equal(stopForm.all().filter(x=>x.type==='radio').length,4);stopSelect.onchange();
   assert.ok(stopForm.all().some(x=>x.textContent.includes('保留本机任务和环境')));
   calls=[];await stopForm.onsubmit(event);assert.equal(calls[0][1].policy.mode,'stop');
   assert.equal(calls[0][1].policy.until,null);assert.equal(calls[0][1].expected_node_mode,'drain');

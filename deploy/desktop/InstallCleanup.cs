@@ -56,6 +56,7 @@ namespace ExperimentManagerDesktop {
             InstallLayout.Direct(folder);
             Match match=VersionFolder.Match(Path.GetFileName(folder));
             if(!match.Success||UpdateService.CompareVersions(match.Groups[1].Value,version)>=0)return 0;
+            if(Directory.GetFileSystemEntries(folder).Length==0){Empty(folder);return 0;}
             var manifest=InstallLayout.Manifest(folder);
             if(!manifest.ContainsKey("expman/__init__.py")||(!manifest.ContainsKey(App.Executable)&&!manifest.ContainsKey(App.Worker?"ExperimentWorker.exe":"ExperimentCenter.exe")))return 0;
             if(App.Text(App.Read(Path.Combine(folder,"release-role.json")),"version")!=match.Groups[1].Value)return 0;

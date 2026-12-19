@@ -62,11 +62,16 @@ class CenterMaintenance:
         self.thread.join()
 
     def run(self):
-        while not self.stop.wait(CHECK_SECONDS):
+        next_cycle = common.now() + CHECK_SECONDS
+        while not self.stop.is_set():
             try:
-                self.cycle()
+                self.hub.reclaim_checkpoints()
+                if common.now() >= next_cycle:
+                    self.cycle()
+                    next_cycle = common.now() + CHECK_SECONDS
             except (OSError, ValueError, sqlite3.Error):
                 LOGGER.exception('Center storage maintenance failed')
+            self.stop.wait(30)
 
     def cycle(self):
         hub = self.hub

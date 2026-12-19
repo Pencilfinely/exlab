@@ -149,6 +149,27 @@ p.mkdir()
             self.run_manifest({"schema_version": 1, "command": ["{python}", "main.py"]}, resume=True)
         self.assertFalse((self.output / "work-attempt-1").exists())
 
+    def test_running_native_checkpoint_is_published_before_exit_and_restores(self):
+        (self.source / "main.py").write_text("""import pathlib, sys, time
+state = pathlib.Path("state.txt")
+if "--resume" in sys.argv:
+    assert state.read_text() == "17"
+else:
+    state.write_text("17")
+    deadline = time.monotonic() + 12
+    while not pathlib.Path("../checkpoint.json").exists():
+        assert time.monotonic() < deadline
+        time.sleep(.05)
+    sys.exit(1)
+""", encoding="utf-8")
+        manifest = {"schema_version": 1, "command": ["{python}", "main.py"],
+                    "resume": {"supported": True, "command": ["{python}", "main.py", "--resume"],
+                               "checkpoint_files": ["state.txt"], "stop": {"file": "request-stop"}}}
+        with patch("expman.harness._CHECKPOINT_SECONDS", .1):
+            self.assertEqual(self.run_manifest(manifest), 1)
+        self.assertTrue((self.output / "checkpoint.json").is_file())
+        self.assertEqual(self.run_manifest(manifest, attempt=2, resume=True), 0)
+
     def test_native_stop_file_and_resume_restore_exact_original_state(self):
         # The algorithm itself implements stop and resume; the harness supplies
         # flags, writes its documented stop file, and transports the saved state.

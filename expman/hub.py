@@ -819,6 +819,7 @@ class Hub(ExecutionControlHubMixin, ComputePolicyHubMixin, ResultHubMixin, Matri
                                 "(SELECT digest FROM projects WHERE deleted_at IS NULL)",
                                 (now(), node_id, 'Too many saved templates; remove unused presets before installing'))
             ack = {}
+            finished_running = False
             for report, seq, attempt, state, detail, metrics, command_ack, log_tail, timing, runtime, execution in checked:
                 row = self._owned(report["id"], node_id)
                 # Commands are acknowledged independently of report sequence.
@@ -842,6 +843,8 @@ class Hub(ExecutionControlHubMixin, ComputePolicyHubMixin, ResultHubMixin, Matri
                         (row["id"], row["generation"], attempt)).fetchone():
                     valid = False
                 if valid:
+                    if row["state"] in ("starting", "running") and state in TERMINAL and attempt == row["attempt"]:
+                        finished_running = True
                     timestamp = now()
                     # The worker owns accumulated runtime, including offline runs.
                     # An old worker's report makes timing unknown instead of leaving
@@ -884,6 +887,8 @@ class Hub(ExecutionControlHubMixin, ComputePolicyHubMixin, ResultHubMixin, Matri
             compute = self._compute_policy(node_id)
             if compute:
                 apply_compute(effective, compute)
+                if compute["mode"] == "drain_release":
+                    self._advance_release_queue(node_id, compute, effective, finished_running)
             self._policy_handoffs(node_id, effective)
             self._assign()
             jobs = []
@@ -921,7 +926,11 @@ class Hub(ExecutionControlHubMixin, ComputePolicyHubMixin, ResultHubMixin, Matri
             if NODE_POLICY_CAPABILITY in capabilities:
                 response["resource_policy"] = self._node_resource_policy(node_id)
             if "dynamic-compute-v1" in capabilities:
-                response["compute_policy"] = self._compute_policy(node_id)
+                # The queue belongs to Center. Existing Workers receive the
+                # established drain/release protocol, including across restarts.
+                policy = self._compute_policy(node_id)
+                response["compute_policy"] = (dict(policy, mode="drain")
+                                              if policy and policy["mode"] == "drain_release" else policy)
             if "execution-state-v1" in capabilities:
                 response["execution_protocol"] = 1
                 response["native_checkpoint_backups"] = True

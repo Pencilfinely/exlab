@@ -213,19 +213,48 @@ class LeaseTests(unittest.TestCase):
                 common.atomic_json(output / "progress.json", {"epoch": step})
                 lane._freeze(db, record)
                 lane._upload(db, record)
-                self.assertEqual(len(self.hub.job(job)["execution_checkpoints"]), step - 1)
+                self.assertEqual(len(self.hub.job(job)["execution_checkpoints"]), min(1, step - 1))
                 lane._upload(db, record)
                 lane._freeze(db, record)
         copies = self.hub.job(job)["execution_checkpoints"]
-        self.assertEqual(sorted(x["manifest"]["step"] for x in copies), [2, 3])
+        self.assertEqual(sorted(x["manifest"]["step"] for x in copies), [3])
         folder = self.hub.root / "execution-checkpoints" / job
-        self.assertEqual(len(list(folder.iterdir())), 2)
+        self.assertEqual(len(list(folder.iterdir())), 1)
         for entry in copies:
             manifest = entry["manifest"]
             self.assertTrue(manifest["backup_only"])
             with zipfile.ZipFile(folder / manifest["sha256"]) as archive:
                 self.assertEqual(json.loads(archive.read("progress.json"))["epoch"], manifest["step"])
                 self.assertEqual(archive.read("latest.pt"), bytes([manifest["step"]]) * 600000)
+
+    def test_profile_backup_survives_epoch_reset_and_keeps_originals(self):
+        job = self.pinned_job(project=True)
+        record = self.hub.job(job)
+        config = self.root / "node.json"
+        common.atomic_json(config, node_config("a", "http://127.0.0.1:9", "test", self.root / "node", True))
+        with closing(Agent(config)) as agent:
+            lane, db = agent.execution_transfer, agent.db
+            db.row_factory = sqlite3.Row
+            lane.native_backups = True
+            output = agent.root / "runs" / job / "work-attempt-1" / "run_output"
+            with patch.object(lane, "_request", side_effect=lambda _, body: self.hub.upload_execution_checkpoint("a", body)):
+                for profile, step in (("YG1", 200), ("YG2", 1)):
+                    folder = output / profile
+                    folder.mkdir(parents=True)
+                    (folder / "latest.pt").write_bytes(profile.encode())
+                    common.atomic_json(folder / "progress.json", {"epoch": step})
+                    lane._freeze(db, record)
+                    if profile == "YG2":
+                        self.assertEqual(db.execute("SELECT COUNT(*) FROM execution_checkpoint_outbox").fetchone()[0], 1)
+                        lane._freeze(db, dict(record, state="interrupted"))
+                    lane._upload(db, record)
+            copy, = self.hub.job(job)["execution_checkpoints"]
+            with zipfile.ZipFile(self.hub.root / "execution-checkpoints" / job / copy["manifest"]["sha256"]) as archive:
+                for profile in ("YG1", "YG2"):
+                    self.assertEqual(archive.read(profile + "/latest.pt"), profile.encode())
+            lane._clean_cache(db, job, finished=True)
+            self.assertTrue((folder / "latest.pt").exists())
+            self.assertFalse(list((agent.root / "execution-cache" / job).iterdir()))
 
     def test_confirmed_legacy_reboot_restarts_once_on_original_card(self):
         job = self.pinned_job()

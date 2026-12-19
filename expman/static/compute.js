@@ -3,7 +3,7 @@
   'use strict';
   const clone=value=>JSON.parse(JSON.stringify(value));
   const defaults=()=>({revision:0,kind:'shared',mode:'available',until:null,reason:'',require_ac:false,reliability:1,maintenance:[],risk_windows:[]});
-  const modeLabels={available:'允许接单',drain:'暂停接单',stop:'停止实验并暂停接单',release:'停止实验、暂停接单并释放资源'};
+  const modeLabels={available:'允许接单',drain:'暂停接单',drain_release:'队列释放资源',stop:'停止实验并暂停接单',release:'停止实验、暂停接单并释放资源'};
   const phaseLabels={available:'允许接单',admission_paused:'已暂停接单 · 实验继续',stopping:'正在保存并停止实验',stopped:'实验已停止 · 接单已暂停',releasing:'资源释放中 · 尚未完成',released:'资源已释放 · 接单已暂停',blocked:'资源释放未完成 · 需要检查'};
   function nodeState(worker){
     const snap=worker.snapshot||{},availability=snap.availability||{},control=snap.compute_control;
@@ -22,6 +22,10 @@
       return {label:'在线 · 资源未启用',detail:runtime==='dormant'?'Windows 控制代理在线，算力运行环境尚未启用。':'Windows 控制代理在线，等待算力 Worker 上线。'};
     if((mode==='available'||mode==='drain')&&snap.runtime_host==='windows'&&snap.docker_available===false)
       return {label:'资源未启用',detail:'Worker 尚未确认 Docker 可用。'};
+    if(worker.compute_policy?.mode==='drain_release'&&mode==='drain'&&availability.source==='center'){
+      const count=matching&&Number.isInteger(control.active_jobs)?control.active_jobs:null;
+      return {label:'队列释放资源 · 等待首个实验结束',detail:(count===null?'等待节点确认暂停接单。':count===0?'正在核实空闲状态。':`正在运行 ${count} 个实验。`)+'首个实验结束后保存并停止其余实验，再释放资源。'};
+    }
     if(pending&&!hostConfirmed)return {label:'策略待 Worker 接收',detail:'已保存的策略尚未被 Worker 接收，不能据此确认实验停止或资源释放。'};
     if(matching){
       if(control.phase==='released'&&control.runtime_retained)return {label:'训练已停止 · 运行环境仍保留',detail:control.detail};
@@ -61,8 +65,8 @@
     const holds=restrictions(worker),centerPaused=worker.mode==='drain'||original.mode!=='available'&&(original.until==null||original.until>Date.now()/1000);
     const dialog=node('dialog',undefined,'workspace-dialog compute-dialog'),form=node('form'),feedback=node('p','','inline-feedback');
     form.append(node('h2',`${worker.display_name||worker.id} · ${resuming?(runtime?'启用资源并接单':'恢复接单'):'暂停节点'}`),node('p','当前：'+nodeState(worker).label,'compute-current'));
-    const options=[['drain','只暂停接单','当前实验继续运行，仍会占用资源。'],['stop','停止当前实验','保存并停止，保留本机任务和环境，之后手动续训。'],['release','停止并释放资源','保存并停止实验；Windows 同时关闭空闲 Docker / WSL，释放内存。可续训的任务交给其他节点。']];
-    let selected=resuming?'available':['release','shutdown'].includes(preset)?'release':original.until!=null&&original.until<=Date.now()/1000?'drain':['drain','stop','release'].includes(original.mode)?original.mode:'drain';
+    const options=[['drain','只暂停接单','当前实验继续运行，仍会占用资源。'],['drain_release','队列释放资源','立即暂停接单。首个实验结束后保存并停止其余实验，再释放资源。空闲时直接释放。'],['stop','停止当前实验','保存并停止，保留本机任务和环境，之后手动续训。'],['release','停止并释放资源','保存并停止实验；Windows 同时关闭空闲 Docker / WSL，释放内存。可续训的任务交给其他节点。']];
+    let selected=resuming?'available':['release','shutdown'].includes(preset)?'release':original.until!=null&&original.until<=Date.now()/1000?'drain':['drain','drain_release','stop','release'].includes(original.mode)?original.mode:'drain';
     if(!confirmed&&selected!=='available')selected='drain';
     const cards=[];
     if(!resuming){
@@ -87,17 +91,18 @@
     function update(){
       for(const item of cards){item.input.checked=item.mode===selected;item.input.autofocus=item.input.checked;item.card.className='compute-choice'+(item.input.checked?' is-selected':'')+(item.input.disabled?' is-disabled':'');}
       const option=options.find(item=>item[0]===selected);
-      save.textContent=resuming?(holds.length?(centerPaused?'解除管理端暂停':'请先满足上方条件'):runtime?'启用 Docker / WSL 并接单':'确认恢复接单'):{drain:'确认暂停接单',stop:'保存并停止实验',release:'停止并释放资源'}[selected];
+      save.textContent=resuming?(holds.length?(centerPaused?'解除管理端暂停':'请先满足上方条件'):runtime?'启用 Docker / WSL 并接单':'确认恢复接单'):{drain:'确认暂停接单',drain_release:'确认队列释放资源',stop:'保存并停止实验',release:'停止并释放资源'}[selected];
       save.disabled=resuming&&holds.length>0&&!centerPaused;
       summary.textContent=resuming?(runtime?'Windows 控制代理将启动 Docker / WSL 和 Worker，环境就绪后接单。':'恢复此节点接收新任务，保留电源与维护限制。'):option[2]+(duration.value==='manual'?' 直到你手动恢复。':duration.value==='custom'?' 在指定时间恢复接单。':` ${Number(duration.value)/60} 小时后恢复接单。`);
       summary.hidden=resuming&&holds.length>0;
-      scope.hidden=selected!=='release';
+      if(selected==='drain_release')summary.textContent='缺少可用断点的实验可能中断。'+(duration.value==='manual'?'释放后手动恢复接单。':'若恢复时间先到，将取消队列释放并恢复接单。');
+      scope.hidden=!['release','drain_release'].includes(selected);
     }
     update();
     let pending=null;
     form.onsubmit=async event=>{
       event.preventDefault();if(save.disabled||!form.reportValidity())return;
-      if(!confirmed&&['stop','release'].includes(selected))return;
+      if(!confirmed&&['stop','release','drain_release'].includes(selected))return;
       const customTime=custom?.value?new Date(custom.value).getTime()/1000:null;
       if(duration?.value==='custom'&&(!Number.isFinite(customTime)||customTime<=Date.now()/1000)){feedback.textContent='请选择晚于现在的恢复时间。';return;}
       const signature=JSON.stringify([selected,duration?.value,custom?.value]);
@@ -215,9 +220,11 @@
     panel.append(node('p',`执行代次 ${job.generation||1} · ${state?.stopped_confirmed?'已确认进程停止':state?.ever_started?'已开始执行':'尚未确认执行状态'}`));
     const checkpoint=state?.checkpoint,backedUp=(job.execution_checkpoints||[]).find(x=>x.manifest.sha256===checkpoint?.sha256&&x.attempt===job.attempt);
     const nativeBackup=(job.execution_checkpoints||[]).find(x=>x.manifest.backup_only&&x.attempt===job.attempt);
-    if(nativeBackup){
+    if(['succeeded','canceled'].includes(job.state)){
+      if(checkpoint||nativeBackup)panel.append(node('p','实验已结束，中控自动清理断点副本。','muted'));
+    }else if(nativeBackup){
       const manifest=nativeBackup.manifest;
-      panel.append(node('p',`原生断点已备份至中控 · 第 ${manifest.step} 轮 · ${(manifest.size/1048576).toFixed(1)} MiB · 需用算法恢复入口读取`,'resource-sync'));
+      panel.append(node('p',`原生断点已备份至中控 · 第 ${manifest.step} 轮 · ${(manifest.size/1048576).toFixed(1)} MiB · 只作备份，换机时仍可能从头运行`,'resource-sync'));
     }else{
       panel.append(node('p',checkpoint?`检查点 step ${checkpoint.step} · ${(checkpoint.size/1048576).toFixed(1)} MiB · ${backedUp?'已在中心校验备份':'等待独立传输'}`:'尚无可用续训检查点','muted'));
     }

@@ -21,6 +21,7 @@ import stat
 import subprocess
 import sys
 import threading
+import tempfile
 import time
 import zipfile
 
@@ -34,6 +35,7 @@ _PLACEHOLDER = re.compile(r"\{(python|workspace|output|params\.[A-Za-z0-9_-]+|as
 _IGNORED = {".git", "__pycache__", ".venv", "venv"}
 _TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool}
 _PIPE_DRAIN_SECONDS = 2.0
+_CHECKPOINT_SECONDS = 300
 
 
 def _relative(value, label, glob=False):
@@ -373,17 +375,34 @@ def _restore(run, workspace, resume):
                 shutil.copyfileobj(source, target)
 
 
-def _publish(run, workspace, resume, step):
+def _checkpoint_stamp(workspace, resume):
+    result = []
+    for name in resume["checkpoint_files"]:
+        path = _safe_path(workspace, name)
+        if not path.is_file():
+            return None
+        info = path.stat()
+        result.append((info.st_ino, info.st_size, info.st_mtime_ns))
+    return result
+
+
+def _publish(run, workspace, resume, step, *, expected=None):
     paths = [_safe_path(workspace, name) for name in resume["checkpoint_files"]]
     if not all(path.is_file() for path in paths):
         raise ValueError("Native process exited without every declared checkpoint file")
     checkpoint = _safe_path(run.output, f"native-checkpoint-{run.attempt}.zip")
     if checkpoint.exists() and not checkpoint.is_file():
         raise ValueError("Native checkpoint archive must be a regular file")
-    with zipfile.ZipFile(checkpoint, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for path, name in zip(paths, resume["checkpoint_files"]):
-            archive.write(path, name)
+    with tempfile.TemporaryDirectory(dir=run.output) as directory:
+        temporary = Path(directory) / "checkpoint.zip"
+        with zipfile.ZipFile(temporary, "w") as archive:
+            for path, name in zip(paths, resume["checkpoint_files"]):
+                archive.write(path, name)
+        if expected is not None and expected != _checkpoint_stamp(workspace, resume):
+            return False
+        os.replace(temporary, checkpoint)
     run.publish_checkpoint(checkpoint, step)
+    return True
 
 
 def _signal_process(process, requested):
@@ -477,6 +496,7 @@ def execute(manifest, source, run=None):
         path = _safe_path(run.output, name)
         if path.exists() and not stat.S_ISREG(path.stat().st_mode):
             raise ValueError("Captured console log must be a regular file: " + str(path))
+    published = _checkpoint_stamp(workspace, resume) if resume.get("supported") else None
     process = subprocess.Popen(command, cwd=cwd, env=environment, shell=False,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                start_new_session=os.name == "posix")
@@ -505,6 +525,8 @@ def execute(manifest, source, run=None):
     child_exited_at = orphan_deadline = None
     last_output = last_file_poll = time.monotonic()
     harness_error = None
+    next_checkpoint = last_output + _CHECKPOINT_SECONDS
+    candidate = None
     native_stop = resume.get("stop") if resume.get("supported") else None
     try:
         while process.poll() is None or any(thread.is_alive() for thread in threads) or not events.empty():
@@ -526,6 +548,23 @@ def execute(manifest, source, run=None):
                 metrics.poll_files()
                 publish_results()
                 last_file_poll = now
+            if (resume.get("supported") and not stopped and process.poll() is None
+                    and now >= next_checkpoint and not run.should_stop()):
+                # Observe the same complete file set twice before copying, then
+                # recheck it after copying. A changed set is retried later.
+                next_checkpoint = now + 2
+                try:
+                    stamp = _checkpoint_stamp(workspace, resume)
+                    if stamp and stamp != published and stamp == candidate:
+                        if _publish(run, workspace, resume, metrics.last_step, expected=stamp):
+                            published = stamp
+                            next_checkpoint = time.monotonic() + _CHECKPOINT_SECONDS
+                    candidate = stamp
+                except (OSError, ValueError, RuntimeError) as error:
+                    next_checkpoint = now + 30
+                    warning = "Periodic checkpoint deferred: " + str(error)
+                    if warning not in metrics.warnings:
+                        metrics.warnings.append(warning)
             if process.poll() is not None and child_exited_at is None:
                 child_exited_at = now
             if (child_exited_at is not None and any(thread.is_alive() for thread in threads)

@@ -109,6 +109,42 @@ class DynamicComputeTests(unittest.TestCase):
         self.assertTrue(value['stopping'])
         self.assertFalse(value['release_resources'])
 
+    def test_release_queue_waits_for_first_current_completion_across_restart(self):
+        self.hub.set_mode({"node_id": "b", "mode": "drain"})
+        snap = snapshot()
+        snap["capabilities"].append(compute_policy.CONTROL_CAPABILITY)
+        snap["policy"]["max_running"] = 2
+        self.sync("a", snap=snap)
+        first, other = self.submit(), self.submit()
+        self.sync("a", [self.report(first), self.report(other)], snap)
+        policy = self.hub.set_compute_policy({"node_id": "a", "policy": {"mode": "drain_release"}})["policy"]
+        self.hub.close()
+        self.hub = Hub(self.root / "hub")
+        stale = self.sync("a", [self.report(first, state="succeeded")], snap)
+        self.assertEqual(stale["compute_policy"]["mode"], "drain")
+        self.assertIsNone(self.hub.job(other)["action"])
+        reply = self.sync("a", [self.report(first, seq=2, state="succeeded", stopped=True)], snap)
+        self.assertEqual(reply["compute_policy"]["mode"], "release")
+        self.assertEqual(reply["compute_policy"]["revision"], policy["revision"] + 1)
+        self.assertEqual(self.hub.job(other)["action"], "stop")
+        self.assertEqual(self.hub.job(first)["state"], "succeeded")
+        self.assertEqual(self.sync("a", snap=snap)["compute_policy"], reply["compute_policy"])
+
+    def test_release_queue_requires_current_idle_confirmation(self):
+        snap = snapshot()
+        snap["capabilities"].append(compute_policy.CONTROL_CAPABILITY)
+        self.sync("a", snap=snap)
+        policy = self.hub.set_compute_policy({"node_id": "a", "policy": {"mode": "drain_release"}})["policy"]
+        self.assertEqual(self.sync("a", snap=snap)["compute_policy"]["mode"], "drain")
+        effective = compute_policy.apply({}, policy)["availability"]
+        receipt = {"mode": "drain", "policy": {k: effective[k] for k in ("mode","source","revision","reason","until")},
+                   "intent": compute_policy.control_intent(effective), "phase": "admission_paused", "active_jobs": 1,
+                   "experiments_stopped": False, "resources_released": False, "observed_at": common.now(), "detail": ""}
+        self.assertEqual(self.sync("a", snap=dict(snap, compute_control=receipt))["compute_policy"]["mode"], "drain")
+        receipt["active_jobs"] = 0
+        self.assertEqual(self.sync("a", snap=dict(snap, compute_control=receipt))["compute_policy"]["mode"], "release")
+        self.assertTrue(compute_policy.evaluate(dict(policy, until=1), timestamp=2)["available"])
+
     def test_ac_unknown_and_manual_override_are_local_admission_gates(self):
         policy = compute_policy.validate({"require_ac": True})
         for value in (False, None):
@@ -215,6 +251,34 @@ class DynamicComputeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.sync('a', [bad])
         self.assertEqual(self.hub.job(job)['state'], 'running')
+
+    def test_checkpoint_rotation_preserves_verified_bytes_then_reclaims_only_transport(self):
+        job = self.submit()
+        self.sync("a", [self.report(job)])
+        self.upload(job)
+        folder = self.hub.root / "execution-checkpoints" / job
+        original = folder / self.manifest()["sha256"]
+        final = folder / "final.pt"
+        final.write_bytes(b"weights")
+        newer = dict(self.manifest(b"new"), step=6)
+        self.assertFalse(self.upload(job, b"n", manifest=newer)["complete"])
+        self.assertTrue(original.is_file())
+        pinned = f"execution-checkpoints/{job}/{original.name}"
+        self.hub.center_file_manifest[pinned] = {}
+        self.assertTrue(self.upload(job, b"ew", offset=1, manifest=newer)["complete"])
+        self.assertTrue(original.is_file())
+        self.hub.center_file_manifest.clear()
+        self.hub.reclaim_checkpoints()
+        self.assertFalse(original.exists())
+        self.upload(job)  # A delayed retry must not replace the newer step.
+        self.hub.reclaim_checkpoints()
+        self.assertEqual([item["manifest"] for item in self.hub.job(job)["execution_checkpoints"]], [newer])
+        self.upload(job, b"x", manifest=self.manifest(b"xyz"))
+        self.sync("a", [self.report(job, seq=2, state="succeeded", stopped=True)])
+        self.hub.reclaim_checkpoints()
+        self.assertTrue(self.upload(job)["discarded"])
+        self.assertEqual(list(folder.iterdir()), [final])
+        self.assertEqual(self.hub.job(job)["execution_checkpoints"], [])
 
     def test_confirmed_stop_and_backup_are_both_required_for_handoff(self):
         job = self.submit()
@@ -477,7 +541,8 @@ class DynamicComputeHTTPTests(unittest.TestCase):
                 self.assertTrue(record['resume_from_checkpoint'])
                 self.assertTrue(record['checkpoint_restored'])
                 pump(lambda: hub.db.execute('SELECT COUNT(*) FROM experiment_results WHERE job_id=? AND attempt=2', (job,)).fetchone()[0] == 1)
-                self.assertTrue(final['execution_checkpoints'])
+                hub.reclaim_checkpoints()
+                self.assertEqual(hub.job(job)['execution_checkpoints'], [])
                 self.assertNotIn('execution_state', result_protocol.envelope(record, {}, 'default', 'b', common.now()))
                 self.assertEqual(hub.db.execute('SELECT COUNT(*) FROM execution_owners WHERE job_id=?', (job,)).fetchone()[0], 2)
             finally:

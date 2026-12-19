@@ -12,6 +12,7 @@ import os
 import re
 import threading
 import time
+import weakref
 
 from .common import now, safe_child, sha256_file
 from .compute_policy import number
@@ -93,6 +94,8 @@ def initialize(db):
             granted INTEGER NOT NULL DEFAULT 0, expired INTEGER NOT NULL DEFAULT 0);
         CREATE INDEX IF NOT EXISTS execution_leases_pending ON execution_leases(deadline)
             WHERE expired=0;
+        CREATE TABLE IF NOT EXISTS execution_checkpoint_gc (
+            job_id TEXT NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY(job_id,sha256));
         CREATE TABLE IF NOT EXISTS execution_checkpoint_uploads (
             job_id TEXT NOT NULL REFERENCES jobs(id), attempt INTEGER NOT NULL, generation INTEGER NOT NULL,
             sha256 TEXT NOT NULL, manifest TEXT NOT NULL, complete INTEGER NOT NULL DEFAULT 0,
@@ -517,33 +520,79 @@ class ExecutionControlHubMixin:
             if node["id"] == target:
                 node["queued_work_seconds"] = node.get("queued_work_seconds", 0) + duration_estimate(assignment["spec"], node)
 
+    def _prune_checkpoints(self, job_id):
+        """Retire receipts transactionally. Never drop an unfinished recovery."""
+        job = self.db.execute("SELECT state,resume_checkpoint FROM jobs WHERE id=?", (job_id,)).fetchone()
+        finished = job["state"] in ("succeeded", "canceled")
+        restoring = (json.loads(job["resume_checkpoint"])["sha256"] if job["resume_checkpoint"]
+                     and job["state"] in ("assigned", "preparing", "ready", "starting") else None)
+        rows = self.db.execute(
+            "SELECT attempt,sha256,complete,manifest FROM execution_checkpoint_uploads WHERE job_id=? "
+            "ORDER BY generation DESC,attempt DESC,CASE WHEN json_extract(manifest,'$.backup_only')=1 "
+            "THEN json_extract(manifest,'$.time') ELSE json_extract(manifest,'$.step') END DESC,received DESC,rowid DESC",
+            (job_id,)).fetchall()
+        kept = set()
+        for row in rows:
+            digest = row["sha256"]
+            if not finished:
+                if not row["complete"]:
+                    continue
+                # A raw backup cannot supersede a usable resume checkpoint.
+                kind = json.loads(row["manifest"]).get("backup_only", False)
+                if kind not in kept or digest == restoring:
+                    kept.add(kind)
+                    continue
+            self.db.execute("INSERT OR IGNORE INTO execution_checkpoint_gc VALUES (?,?)", (job_id, digest))
+            self.db.execute("DELETE FROM execution_checkpoint_uploads WHERE job_id=? AND attempt=? AND sha256=?",
+                            (job_id, row["attempt"], digest))
+
+    def _reclaim_checkpoint_files(self):
+        from .project_cleanup import owned_path
+        with self.lock:
+            pending = self.db.execute("SELECT job_id,sha256 FROM execution_checkpoint_gc").fetchall()
+        for job_id, digest in pending:
+            if not re.fullmatch(r"[0-9a-f]{32}", job_id) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                continue
+            key = f"execution-checkpoints/{job_id}/{digest}"
+            with self.lock:
+                if self.updating or self.center_state["mode"] != "primary":
+                    return
+                if key in self.center_file_manifest or any(
+                        guard.locked() and job == job_id and sha == digest
+                        for (job, _, sha), guard in getattr(self, "execution_upload_locks", {}).items()):
+                    continue
+                if not self.db.execute("SELECT 1 FROM execution_checkpoint_uploads WHERE job_id=? AND sha256=?",
+                                       (job_id, digest)).fetchone():
+                    try:
+                        for suffix in ("", ".partial"):
+                            owned_path(self.root, key + suffix).unlink(missing_ok=True)
+                    except (OSError, ValueError):
+                        continue  # Keep the tombstone for retry, including after restart.
+                self.db.execute("DELETE FROM execution_checkpoint_gc WHERE job_id=? AND sha256=?", (job_id, digest))
+
+    def reclaim_checkpoints(self):
+        with self.lock:
+            if self.updating or self.center_state["mode"] != "primary":
+                return
+            candidates = self.db.execute(
+                "SELECT c.job_id FROM execution_checkpoint_uploads c JOIN jobs j ON c.job_id=j.id "
+                "GROUP BY c.job_id HAVING j.state IN ('succeeded','canceled') OR SUM(c.complete)>1").fetchall()
+            if candidates:
+                with self.transaction():
+                    for (job_id,) in candidates:
+                        self._prune_checkpoints(job_id)
+        self._reclaim_checkpoint_files()
+
     def _confirm_checkpoint(self, key, manifest):
         job_id, attempt, digest = key
-        obsolete = []
         with self.transaction():
             self.db.execute("UPDATE execution_checkpoint_uploads SET complete=1,received=? "
                             "WHERE job_id=? AND attempt=? AND sha256=?", (now(), *key))
             self._event(job_id, "checkpoint_received", {"attempt": attempt, "sha256": digest, "size": manifest["size"]})
-            if manifest.get("backup_only"):
-                # Retain two verified native snapshots per attempt. Never evict
-                # algorithm-published resume data or an in-flight Center snapshot.
-                older = self.db.execute(
-                    "SELECT sha256 FROM execution_checkpoint_uploads WHERE job_id=? AND attempt=? "
-                    "AND complete=1 AND json_extract(manifest,'$.backup_only')=1 "
-                    "ORDER BY received DESC,rowid DESC LIMIT -1 OFFSET 2", (job_id, attempt)).fetchall()
-                for (old,) in older:
-                    self.db.execute("DELETE FROM execution_checkpoint_uploads WHERE job_id=? AND attempt=? AND sha256=?",
-                                    (job_id, attempt, old))
-                    obsolete.append(old)
-            else:
+            self._prune_checkpoints(job_id)
+            if not manifest.get("backup_only"):
                 self._assign()
-        with self.lock:
-            for old in obsolete:
-                path = f"execution-checkpoints/{job_id}/{old}"
-                if path in (getattr(self, "center_file_manifest", None) or {}) or self.db.execute(
-                        "SELECT 1 FROM execution_checkpoint_uploads WHERE job_id=? AND sha256=?", (job_id, old)).fetchone():
-                    continue
-                safe_child(self.root, path).unlink(missing_ok=True)
+        self._reclaim_checkpoint_files()
         return {"offset": manifest["size"], "complete": True, "manifest": manifest}
 
     def upload_execution_checkpoint(self, node_id, payload):
@@ -564,12 +613,14 @@ class ExecutionControlHubMixin:
         key = (payload["job_id"], attempt, manifest["sha256"])
         with self.lock:
             if not hasattr(self, "execution_upload_locks"):
-                self.execution_upload_locks = {}
+                self.execution_upload_locks = weakref.WeakValueDictionary()
             guard = self.execution_upload_locks.setdefault(key, threading.Lock())
         with guard:
             with self.lock:
                 row = self._find_job(payload["job_id"])
                 current_execution = self._execution_fence(row, node_id, payload["generation"])
+                if current_execution and row["attempt"] == attempt and row["state"] in ("succeeded", "canceled"):
+                    return {"offset": manifest["size"], "complete": True, "discarded": True, "manifest": manifest}
                 if manifest.get("backup_only") and json.loads(row["spec"]).get("resume_supported") is not False:
                     raise APIError(409, "Native backup requires a non-resumable job")
                 previous = self.db.execute("SELECT * FROM execution_checkpoint_uploads WHERE job_id=? AND attempt=? AND sha256=?", key).fetchone()

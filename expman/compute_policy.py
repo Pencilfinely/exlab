@@ -38,8 +38,8 @@ def validate(value):
         raise ValueError("revision must be an integer")
     if value.setdefault("kind", "shared") not in ("stable", "shared", "portable"):
         raise ValueError("Unknown node kind")
-    if value.setdefault("mode", "available") not in MODES:
-        raise ValueError("mode must be available, drain, stop or release")
+    if value.setdefault("mode", "available") not in (*MODES, "drain_release"):
+        raise ValueError("mode must be available, drain, drain_release, stop or release")
     if value.setdefault("until", None) is not None:
         number(value["until"], "until")
     reason = value.setdefault("reason", "")
@@ -76,6 +76,8 @@ def validate(value):
 def evaluate(policy, snapshot=None, timestamp=None):
     snapshot, timestamp = snapshot or {}, now() if timestamp is None else timestamp
     mode = policy.get("mode", "available")
+    if mode == "drain_release":
+        mode = "drain"
     expired = policy.get("until") is not None and timestamp >= policy["until"]
     until = None if expired else policy.get("until")
     if expired:
@@ -245,6 +247,8 @@ class ComputePolicyHubMixin:
             capabilities = json.loads(row[0]).get("capabilities", [])
             if CAPABILITY not in capabilities and not activate:
                 raise APIError(409, "请先升级 Worker 并等待连接，再设置可用策略")
+            if desired["mode"] == "drain_release" and CONTROL_CAPABILITY not in capabilities:
+                raise APIError(409, "请先升级 Worker，队列释放需要节点回报正在执行的实验数量")
             if desired["mode"] == "stop" and CONTROL_CAPABILITY not in capabilities:
                 raise APIError(409, "请先升级 Worker，当前版本不能区分停止实验与释放资源")
             previous = self._compute_policy(payload["node_id"])
@@ -279,6 +283,25 @@ class ComputePolicyHubMixin:
                                 (payload["node_id"], desired["revision"]))
             self.db.execute("INSERT OR REPLACE INTO node_compute_policies VALUES (?,?)", (payload["node_id"], json.dumps(desired, allow_nan=False)))
             return finish(desired)
+
+    def _advance_release_queue(self, node_id, policy, snapshot, finished_running):
+        """Called only in the transaction accepting a current Worker heartbeat."""
+        availability = snapshot["availability"]
+        if availability["mode"] != "drain" or (policy["until"] is not None and policy["until"] <= now()):
+            return
+        if not finished_running:
+            # Idle is confirmed by a matching admission pause, never by silence,
+            # an old receipt, or a gap in the Center's reports.
+            receipt = snapshot.get("compute_control") or {}
+            if (not control_matches(snapshot) or receipt.get("phase") != "admission_paused"
+                    or type(receipt.get("active_jobs")) is not int or receipt["active_jobs"] != 0
+                    or self.db.execute("SELECT 1 FROM job_summaries WHERE node_id=? AND state IN ('starting','running') LIMIT 1",
+                                       (node_id,)).fetchone()):
+                return
+        release = dict(policy, mode="release", revision=policy["revision"] + 1,
+                       reason="队列释放资源：首个实验已结束" if finished_running else "队列释放资源：当前无运行实验")
+        self.db.execute("UPDATE node_compute_policies SET value=? WHERE node_id=?", (json.dumps(release), node_id))
+        apply(snapshot, release)
 
     def _scheduling_nodes(self):
         from .hub_read_model import workload_keys, TERMINAL_SQL
