@@ -99,6 +99,7 @@ def discover_configs(home=None, proc_root="/proc"):
             except (OSError, ValueError):
                 continue
     add(home / ".local/share/experiment-manager/worker/node.ready.json")
+    add(home / ".local/share/experiment-manager/client/data/node.ready.json")
     legacy = home / "expman-first-run"
     for pattern in ("*.ready.json", "node.ready.json", "*/node.ready.json", "*/*.ready.json"):
         for path in legacy.glob(pattern):

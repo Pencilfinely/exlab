@@ -238,8 +238,8 @@ public static class DesktopClientControlsTest {
             var type=assembly.GetType("ExperimentManagerDesktop.ClientForm",true);
             // Never show the form: Shown starts live controller/WSL actions.
             using(var form=(System.Windows.Forms.Form)System.Activator.CreateInstance(type,instanceFlags,null,new object[]{new string[0]},null)) {
-                string stop="\u505c\u7528\u5e76\u91ca\u653e Docker / WSL",old="\u91ca\u653e WSL \u5185\u5b58";
-                if(Buttons(form,worker?"\u505c\u7528\u5e76\u91ca\u653e":stop)!=1||Buttons(form,old)!=0)throw new Exception("Client must have one combined stop/release button.");
+                string stop=worker?"\u505c\u7528\u5e76\u91ca\u653e Docker / WSL":"\u505c\u7528\u4e2d\u63a7",old="\u91ca\u653e WSL \u5185\u5b58";
+                if(Buttons(form,worker?"\u505c\u7528\u5e76\u91ca\u653e":stop)!=1||Buttons(form,old)!=0)throw new Exception("Expected one role-specific stop action.");
                 if(worker) {
                     var tabs=(System.Windows.Forms.TabControl)type.GetField("workerTabs",instanceFlags).GetValue(form);
                     if(tabs.TabPages.Count!=3||Buttons(tabs.TabPages[0],"\u542f\u7528\u7b97\u529b")!=1||Buttons(tabs.TabPages[0],"\u663e\u5361\u8bbe\u7f6e")!=0)throw new Exception("Worker overview exposes advanced settings or lost activation.");
@@ -339,7 +339,7 @@ try {
         foreach ($view in @('update','preferences')) {
             Copy-Item -LiteralPath (Join-Path $testRoot ($role + '-' + $view + '.png')) -Destination (Join-Path $visualRoot ('startup-' + $role + '-' + $view + '.png'))
         }
-        Write-Output "PASS $role controls: combined stop/release, optional automation defaults, persisted preferences, queue survives view closure, rendered controls."
+        Write-Output "PASS $role controls: role-specific stop action, optional automation defaults, persisted preferences, queue survives view closure, rendered controls."
         if ($role -eq 'worker') {
             [DesktopBootFormTest]::Verify($assembly, $visualRoot)
             Write-Output 'PASS unattended Worker: masked password, no implicit shutdown consent, detection required, rendered settings.'

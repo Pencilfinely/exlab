@@ -21,7 +21,7 @@ import time
 import traceback
 import uuid
 
-from . import __version__, common
+from . import __version__, common, worker_files
 from .launcher import InstanceLock
 from .pairing import validate_pairing
 from .update_protocol import (UPDATE_STOP_PROTOCOL, manual_stop_required,
@@ -124,7 +124,7 @@ def select_configuration(root, config=None, pairing=None, worker_root=None):
                     'detail': 'Choose the credential exported by the controller / 请选择管理端提供的凭证',
                     'candidates': []}
         data_root = Path(worker_root or settings.get('worker_root') or
-                         Path.home() / '.local/share/experiment-manager/worker').expanduser().resolve()
+                         root / 'data').expanduser().resolve()
         existing = common.read_json(data_root / 'node.ready.json')
         if existing:
             raise ValueError('Worker directory already has an enrollment; select its existing configuration')
@@ -764,6 +764,9 @@ def _log_exception(root, error):
 
 def _agent_loop(root, agent):
     previous = None
+    next_cleanup = 0
+    windows_package = _settings(root).get('windows_package')
+    next_report = 0
     while True:
         if _shutdown_requested(root):
             if _shutdown_step(root, agent):
@@ -789,6 +792,25 @@ def _agent_loop(root, agent):
                       controller_agent=snapshot.get('controller_agent', {}), availability=snapshot.get('availability', {}),
                       compute_control=snapshot.get('compute_control'),
                       detail=detail, jobs=counts)
+        if time.monotonic() >= next_cleanup:
+            next_cleanup = time.monotonic() + 60
+            try:
+                if worker_files.retire(root):
+                    remaining = sum(1 for p in (root / 'software').iterdir() if worker_files.DIGEST.fullmatch(p.name))
+                    agent.program_cleanup = {'retained_packages': remaining, 'version': __version__}
+                    next_cleanup = float('inf')
+            except (OSError, ValueError, RuntimeError, TypeError) as error:
+                print('Worker cleanup deferred:', type(error).__name__, flush=True)
+        if windows_package and hasattr(agent, 'program_cleanup') and time.monotonic() >= next_report:
+            next_report = time.monotonic() + 30
+            try:
+                receipt = common.read_json(Path(windows_package) / 'program-cleanup.json', {})
+                if (isinstance(receipt, dict) and receipt.get('version') == __version__
+                        and all(type(receipt.get(k)) is int for k in ('bytes', 'retained'))):
+                    agent.program_cleanup.update(windows_bytes=receipt['bytes'], windows_retained=receipt['retained'])
+                    next_report = float('inf')
+            except (OSError, ValueError):
+                pass
         held_owner = common.read_json(root / 'update-hold.json', {})
         if held_owner.get('pid') != os.getpid():
             (root / 'update-hold.json').unlink(missing_ok=True)
@@ -989,12 +1011,8 @@ def _installation_payload():
                ('.py', '.js', '.html', '.css') or
                path.is_file() and path.relative_to(package).as_posix() in
                ('vendor/py-spy-0.4.2-linux-x64.bin', 'vendor/py-spy-LICENSE.txt')]
-    identity = hashlib.sha256()
     marker = _release_role() or {'role': 'ubuntu-worker-x64', 'version': __version__}
-    identity.update(json.dumps(marker, sort_keys=True).encode('utf-8') + b'\0')
-    for relative, data in entries:
-        identity.update(relative.as_posix().encode() + b'\0' + hashlib.sha256(data).digest())
-    return entries, marker, identity.hexdigest()
+    return entries, marker, worker_files.identity(entries, marker)
 
 
 def _matches_installation(installed, entries, marker):
@@ -1006,13 +1024,13 @@ def _matches_installation(installed, entries, marker):
 
 
 def install(service_root=None, *, config=None, pairing=None, worker_root=None, backend='auto', start_now=True):
-    """Install immutable application files per user, without sudo or policy edits."""
+    """Update managed application files per user, without sudo or policy edits."""
     _require_linux()
     root = _root(service_root)
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     with InstanceLock(root / 'control.lock'):
         entries, marker, identity = _installation_payload()
-        installed = root / 'software' / identity
+        installed = root / 'software' / 'current'
         current = status(root)
         if current['running'] or current['status'] in ('starting', 'preparing'):
             saved_package = _settings(root).get('package_dir')
@@ -1025,22 +1043,13 @@ def install(service_root=None, *, config=None, pairing=None, worker_root=None, b
         settings = select_configuration(root, config, pairing, worker_root)
         if settings.get('status'):
             return {**current, **settings}
-        for relative, data in entries:
-            destination = installed / 'expman' / relative
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            if destination.exists() and destination.read_bytes() != data:
-                raise ValueError('An installed application version was modified')
-            if not destination.exists():
-                destination.write_bytes(data)
-        marker_path = installed / 'release-role.json'
-        if marker_path.is_file() and common.read_json(marker_path) != marker:
-            raise ValueError('Installed application role changed')
-        if not marker_path.exists():
-            common.atomic_json(marker_path, marker)
         use_systemd = backend == 'systemd' or backend == 'auto' and _systemd_available()
         if use_systemd and not _systemd_available():
             raise RuntimeError('The systemd user session is unavailable; use --backend detached')
-        settings.update(package_dir=str(installed), python=sys.executable,
+        installed = worker_files.switch(root, entries, marker, identity, settings)
+        if marker.get('role') == 'windows-worker-x64':
+            settings['windows_package'] = str(Path(__file__).resolve().parents[1])
+        settings.update(package_dir=str(installed), package_digest=identity, python=sys.executable,
                         backend='systemd' if use_systemd else 'detached', version=__version__)
         if marker.get('role') == 'ubuntu-worker-x64':
             from .worker_update import write_launcher

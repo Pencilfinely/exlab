@@ -7,7 +7,7 @@ Mobile monitoring: `/mobile/` provides a shared phone UI with revocable read-onl
 Manage GPU experiments, computers and algorithm projects in one application window.
 Choose an algorithm's original root folder, review discovered parameters, publish it and send experiments to your workers. Keep the original source unchanged.
 
-**Desktop version: 0.6.1. Monitor APK: 0.5.22.** ExLab Center and ExLab Worker are separate applications. Install both on a computer that should manage experiments and contribute its GPU. See the [0.6.1 release notes](docs/RELEASE-0.6.6.md). Monitor restores pairing on launch, supports long-term revocable device access and includes an Android in-app updater. The APK retains its original signing identity for in-place updates.
+**Desktop version: 0.6.26. Monitor APK: 0.5.22.** ExLab Center and ExLab Worker are separate applications. Install both on a computer that should manage experiments and contribute its GPU. See the [0.6.26 release notes](docs/RELEASE-0.6.26.md). Monitor restores pairing on launch, supports long-term revocable device access and includes an Android in-app updater. The APK retains its original signing identity for in-place updates.
 
 0.6.0 adds verified storage cleanup, in-place migration without cloning Ubuntu, bounded history scans, and quieter idle polling. See the [storage rules](docs/STORAGE.zh-CN.md).
 
@@ -48,8 +48,7 @@ Start **ExLab Center**. Its sidebar contains Overview, Experiments, Experiment M
 The controller service runs in the background; closing the page window does not stop it. Reopen it through the application or tray.
 Local application launch signs you in automatically. You do not need to copy an administrator token or keep a terminal open.
 
-The controller keeps data separately from application files. For an existing deployment, select its original data directory, such as **E:/ExperimentCenter**, to retain experiment history.
-Do not use the replaceable application directory as your data directory.
+Windows setup offers an installation folder and prefers a writable D drive. Center creates new workspaces under **Data** in that folder. Upgrades retain the existing drive and data location. Use desktop settings to open an existing workspace or copy, verify and switch to a new location. The previous workspace remains as a backup.
 
 ### 2. Connect a worker
 

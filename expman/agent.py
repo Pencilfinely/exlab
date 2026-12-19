@@ -518,6 +518,8 @@ class Agent:
         from . import __version__
         from . import result_protocol, result_delivery
         result["agent_version"] = __version__
+        if hasattr(self, 'program_cleanup'):
+            result['program_cleanup'] = dict(self.program_cleanup)
         if sys.platform == 'linux':
             try:
                 if 'microsoft' in Path('/proc/sys/kernel/osrelease').read_text().lower():

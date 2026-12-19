@@ -7,7 +7,7 @@
 在一个工作空间中管理 GPU 实验、算力设备和算法项目。
 导入原算法、检查参数，再分发到电脑或服务器运行；保留原始源码，集中查看进度、日志与结果。
 
-**桌面端当前版本：0.6.6 · Monitor APK：0.5.22** · [下载最新版](https://github.com/Pencilfinely/exlab/releases/latest) · [更新说明](docs/RELEASE-0.6.6.md)
+**桌面端当前版本：0.6.26 · Monitor APK：0.5.22** · [下载最新版](https://github.com/Pencilfinely/exlab/releases/latest) · [更新说明](docs/RELEASE-0.6.26.md)
 
 Ubuntu Worker 支持一条命令检查、下载并安装 GitHub 更新，以及默认关闭的自动更新。0.5.10 起，Windows Center、Windows Worker 和 Ubuntu Worker 的手动及自动更新均只交接管理进程；Docker 实验继续运行，原任务队列和待回传数据在重启后接续。在原服务目录运行 `bash Update-Worker.sh`，加 `--auto enable` 开启自动更新。[Ubuntu 更新命令](docs/OPERATIONS.zh-CN.md#ubuntu一条命令更新与可选自动更新)。
 
@@ -53,8 +53,8 @@ Ubuntu Worker 支持一条命令检查、下载并安装 GitHub 更新，以及�
 管理服务在后台运行，关闭页面窗口不等于停止管理服务；以后从应用入口或托盘重新打开。
 本机打开时自动完成管理员登录，不需要复制令牌或保留命令行窗口。
 
-管理端将数据与应用文件分开保存。已有部署应选择原来的目录，例如 **E:/ExperimentCenter**，才能继续看到原实验。
-不要把程序升级目录当成数据目录。
+新装时可选择安装目录，默认优先使用 D 盘。Center 在安装目录的 **Data** 子目录创建工作空间。自动升级会保留原盘和已有数据目录。
+在 **设置 → 启动与资源 → 桌面设置** 中，点击 **切换目录** 打开已有工作空间，或点击 **迁移数据** 复制、校验并切换到新目录。详情见[存储与环境](docs/STORAGE.zh-CN.md)。
 
 ### 2. 接入一台算力机
 

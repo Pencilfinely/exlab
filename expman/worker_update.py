@@ -428,6 +428,7 @@ def _restore(root, before, resume, target_version):
         if (settings.get('config') != before.get('config') or settings.get('node_id') != before.get('node_id')
                 or (settings.get('package_dir') != before.get('package_dir') and not same_version(settings.get('version'), target_version))):
             return ' 后台安装位置已变化，保留当前代码和数据。'
+        service.worker_files.restore(root, before, settings)
         service._save_settings(root, before)
         service._write_status(root, status='stopped', pid=None, process_identity=None, online=False, stop_requested=True)
         if before.get('backend') == 'systemd':

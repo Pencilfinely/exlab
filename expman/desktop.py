@@ -513,8 +513,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('controller-start', 'controller-stop', 'controller-status', 'controller-serve',
                                          'controller-open', 'controller-update-status', 'controller-install-status',
-                                         'controller-stop-for-update'))
+                                         'controller-stop-for-update', 'controller-copy-workspace'))
     parser.add_argument('--root')
+    parser.add_argument('--destination')
     parser.add_argument('--port', type=int, default=8765)
     parser.add_argument('--host', default='0.0.0.0')
     args = parser.parse_args()
@@ -528,6 +529,9 @@ def main():
             return controller_serve(args.root, args.port, args.host)
         if args.action == 'controller-start':
             result = controller_start(args.root, args.port, args.host)
+        elif args.action == 'controller-copy-workspace':
+            from .workspace_move import copy_workspace
+            result = copy_workspace(args.root, args.destination)
         elif args.action == 'controller-stop':
             result = controller_stop(args.root)
         elif args.action == 'controller-update-status':
@@ -544,7 +548,7 @@ def main():
         else:
             result = controller_status(args.root)
         print(json.dumps(result, ensure_ascii=False))
-    except (OSError, ValueError, RuntimeError) as error:
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
         print(json.dumps({'running': False, 'status': 'error', 'detail': str(error)}, ensure_ascii=False))
         raise SystemExit(1)
 

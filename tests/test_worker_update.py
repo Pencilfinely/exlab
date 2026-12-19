@@ -293,7 +293,7 @@ class UbuntuUpdateLifecycleTests(unittest.TestCase):
                 update._save(self.root, release=release, before_settings=None, before_unit=None, automatic=automatic)
                 common.atomic_json(self.root / 'updates/settings.json', {'enabled': automatic})
                 with patch.object(service, '_require_linux'), patch.object(service, '_systemd_available', return_value=False), \
-                        patch.object(service, '_installation_payload', return_value=(entries, {'role': update.ROLE, 'version': target_version}, 'verified-code')), \
+                        patch.object(service, '_installation_payload', return_value=(entries, {'role': update.ROLE, 'version': target_version}, service.worker_files.identity(entries, {'role': update.ROLE, 'version': target_version}))), \
                         patch.object(Path, 'home', return_value=self.home), \
                         patch.object(service, '_process_identity', side_effect=lambda pid: 'old' if pid == 1234 else 'new'), \
                         patch.object(service.os, 'kill', side_effect=killed) as stop, \
@@ -327,7 +327,7 @@ class UbuntuUpdateLifecycleTests(unittest.TestCase):
             result = update._apply(self.root, self.package, self.release)
         self.assertEqual(result['phase'], 'completed')
         self.assertEqual(service._settings(self.root)['version'], '0.5.9')
-        self.assertEqual((self.root / 'software/new-code/expman/worker_service.py').read_bytes(), entries[0][1])
+        self.assertEqual((self.root / 'software/current/expman/worker_service.py').read_bytes(), entries[0][1])
         self.assertIn('software', (self.root / 'Update-Worker.sh').read_text())
         restart.assert_not_called()
         self.assert_data_preserved()

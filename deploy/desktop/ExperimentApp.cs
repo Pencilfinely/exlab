@@ -241,13 +241,16 @@ namespace ExperimentManagerDesktop {
                 string path=Path.GetFullPath(target),root=Path.GetFullPath(installRoot).TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar;
                 string name=Path.GetFileName(path);
                 return path.StartsWith(root,StringComparison.OrdinalIgnoreCase)&&
-                    (name.Equals(Executable,StringComparison.OrdinalIgnoreCase)||name.Equals("Experiment"+Role+".exe",StringComparison.OrdinalIgnoreCase));
+                    (name.Equals(Executable,StringComparison.OrdinalIgnoreCase)||name.Equals("Experiment"+Role+".exe",StringComparison.OrdinalIgnoreCase)||(!Worker&&name.Equals("ExperimentCenter.exe",StringComparison.OrdinalIgnoreCase)));
             } catch { return false; }
         }
         internal static bool OwnedShortcut(string link,string installRoot) {
             if(!File.Exists(link))return false;
             try {
-                return OwnsShortcutTarget(DesktopShortcuts.Target(link),installRoot);
+                string target=DesktopShortcuts.Target(link);
+                if(OwnsShortcutTarget(target,installRoot)||OwnsShortcutTarget(target,InstallLayout.Legacy))return true;
+                string previous=Text(ReadSettings(),"install_dir");
+                return previous!=""&&OwnsShortcutTarget(target,previous);
             } catch { return false; }
         }
         internal static void InstallShortcuts(string desktopFolder,string menuFolder,string installRoot,string target,bool makeDesktop,string arguments="") {
@@ -281,6 +284,14 @@ namespace ExperimentManagerDesktop {
                 AppDomain.CurrentDomain.UnhandledException+=(sender,eventArgs)=>{
                     var error=eventArgs.ExceptionObject as Exception;if(error!=null)ClientError("unhandled_exception",error);
                 };
+                if(Worker&&Has(args,"--resume-installed-boot")) {
+                    var until=DateTime.UtcNow.AddMinutes(3);
+                    while(DateTime.UtcNow<until) {
+                        try {using(WorkerBoot.AcquireUpdateLock())using(new FileStream(Path.Combine(SettingsRoot,"boot-owner.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None)){}break;}
+                        catch(IOException){Thread.Sleep(500);}
+                    }
+                    WorkerBoot.EnsureHost();return;
+                }
                 if(Worker&&Has(args,"--boot-run")) {
                     try {Environment.ExitCode=WorkerBoot.Run();}catch(Exception ex){ClientError("boot_failed",ex);Environment.ExitCode=1;}return;
                 }
@@ -317,14 +328,20 @@ namespace ExperimentManagerDesktop {
                     if(Has(args,"--apply-update"))UpdateReport("waiting_for_previous_client","running");
                     WaitForPreviousClient(args);
                     if(Has(args,"--install")) {
-                        string dataRoot=Arg(args,"--data-root")??DesktopSettings.Root(ReadSettings());
+                        var saved=ReadSettings();
+                        string location=Arg(args,"--install-dir")??InstallLayout.Location(saved);
+                        string dataRoot=Arg(args,"--data-root")??InstallLayout.Data(saved,location);
                         bool startup=Has(args,"--startup");
                         startup=startup||DesktopRuntime.AutoStart;
                         bool bootUpdate=Worker&&Has(args,"--boot-update")&&WorkerBoot.Managed;
                         bool desktop=bootUpdate?Flag(ReadSettings(),"desktop_shortcut"):Has(args,"--desktop");
-                        string installed=InstallerForm.Install(dataRoot,Arg(args,"--pairing"),desktop,startup,bootUpdate);
+                        string installed=InstallerForm.Install(location,dataRoot,Arg(args,"--pairing"),desktop,startup,bootUpdate);
                         Write(Arg(args,"--report")??Path.Combine(SettingsRoot,"install-report.json"),new {status="installed",role=Role,path=installed});
                         ScheduleInstallerCleanup(installed);
+                        if(bootUpdate&&!saved.ContainsKey("install_dir")) {
+                            // The old in-memory boot launcher only knows version folders.
+                            using(Process.Start(new ProcessStartInfo(Path.Combine(installed,Executable),"--resume-installed-boot"){UseShellExecute=false,CreateNoWindow=true})){}
+                        }
                     } else using(var form=new InstallerForm(args)) Application.Run(form);
                     return;
                 }
@@ -359,11 +376,12 @@ namespace ExperimentManagerDesktop {
         Button install=new Button { Text="安装并启动 / Install", AutoSize=true };
         CheckBox desktop=new CheckBox { Text="创建桌面快捷方式", Checked=true, AutoSize=true };
         CheckBox startup=new CheckBox { Text="登录 Windows 后后台启动", Checked=false, AutoSize=true };
+        TextBox location=new TextBox { Dock=DockStyle.Fill };
         TextBox data=new TextBox { Dock=DockStyle.Fill };
         TextBox pairing=new TextBox { Dock=DockStyle.Fill,ReadOnly=true };
         Label status=new Label { AutoSize=true,MaximumSize=new Size(530,0) };
         internal InstallerForm(string[] args) {
-            Text="安装 "+App.Title; Size=new Size(610,460); MinimumSize=Size; StartPosition=FormStartPosition.CenterScreen;
+            Text="安装 "+App.Title; Size=new Size(650,540); MinimumSize=Size; StartPosition=FormStartPosition.CenterScreen;
             startup.Checked=DesktopRuntime.AutoStart;
             var saved=App.ReadSettings();
             if(App.Has(args,"--apply-update"))desktop.Checked=saved.ContainsKey("desktop_shortcut")?App.Flag(saved,"desktop_shortcut"):
@@ -371,24 +389,34 @@ namespace ExperimentManagerDesktop {
                  File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),App.LegacyShortcutName)));
             if(App.Worker)pairing.Text=App.Text(saved,"pairing_file");
             Font=new Font("Microsoft YaHei UI",10); BackColor=Color.White;
-            var panel=new TableLayoutPanel { Dock=DockStyle.Fill,Padding=new Padding(24),ColumnCount=1,RowCount=8 };
+            var panel=new TableLayoutPanel { Dock=DockStyle.Fill,Padding=new Padding(24),ColumnCount=1,RowCount=10 };
             panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             panel.Controls.Add(new Label { Text=App.Title,Font=new Font(Font.FontFamily,19,FontStyle.Bold),AutoSize=true });
-            panel.Controls.Add(new Label { Text="安装到当前用户，不需要管理员权限。运行环境和实验数据分别保存。",AutoSize=true,MaximumSize=new Size(530,0) });
+            panel.Controls.Add(new Label { Text="安装目录",AutoSize=true });
+            location.Text=App.Arg(args,"--install-dir")??InstallLayout.Location(saved);
+            var directoryRow=new TableLayoutPanel {Dock=DockStyle.Top,ColumnCount=2,AutoSize=true};
+            directoryRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));directoryRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            var pickDirectory=new Button {Text="选择…",AutoSize=true};
+            pickDirectory.Click+=(s,e)=>{using(var picker=new FolderBrowserDialog {Description="选择此客户端的安装目录",SelectedPath=location.Text})
+                if(picker.ShowDialog()==DialogResult.OK)location.Text=picker.SelectedPath;};
+            directoryRow.Controls.Add(location,0,0);directoryRow.Controls.Add(pickDirectory,1,0);panel.Controls.Add(directoryRow);
+            string defaultData=InstallLayout.Data(saved,location.Text);
+            bool follow=!App.Worker&&!saved.ContainsKey("data_root")&&App.Arg(args,"--data-root")==null&&defaultData==Path.Combine(location.Text,"Data");
+            location.TextChanged+=(s,e)=>{if(follow&&data.Text==defaultData){defaultData=location.Text.TrimEnd('\\')+"\\Data";data.Text=defaultData;}};
             panel.Controls.Add(new Label { Text=App.Worker?"导入主控提供的配对凭证（已有节点可直接复用）":"主控数据目录（升级时可选择原实验台目录）",AutoSize=true });
             var row=new TableLayoutPanel { Dock=DockStyle.Top,ColumnCount=2,AutoSize=true };
             row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100)); row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             var browse=new Button { Text="选择…", AutoSize=true };
             if(App.Worker) { row.Controls.Add(pairing,0,0); browse.Click+=(s,e)=>{ using(var f=new OpenFileDialog { Filter="节点凭证 (*.json)|*.json" }) if(f.ShowDialog()==DialogResult.OK) pairing.Text=f.FileName; }; }
-            else { data.Text=App.Arg(args,"--data-root")??DesktopSettings.Root(saved); row.Controls.Add(data,0,0); browse.Click+=(s,e)=>{ using(var f=new FolderBrowserDialog { Description="选择实验台数据目录",SelectedPath=data.Text }) if(f.ShowDialog()==DialogResult.OK) data.Text=f.SelectedPath; }; }
+            else { data.Text=App.Arg(args,"--data-root")??defaultData; row.Controls.Add(data,0,0); browse.Click+=(s,e)=>{ using(var f=new FolderBrowserDialog { Description="选择实验台数据目录",SelectedPath=data.Text }) if(f.ShowDialog()==DialogResult.OK) data.Text=f.SelectedPath; }; }
             row.Controls.Add(browse,1,0); panel.Controls.Add(row); panel.Controls.Add(desktop); panel.Controls.Add(startup); panel.Controls.Add(status); panel.Controls.Add(install); Controls.Add(panel);
             install.Click+=async (s,e)=> {
                 if(installing)return;installing=true;install.Enabled=false; status.Text="正在安装…";
                 string stage="installing";
                 try {
                     App.UpdateReport(stage,"running");
-                    string dataPath=data.Text,credential=pairing.Text; bool makeDesktop=desktop.Checked,autoStart=startup.Checked;
-                    string destination=await Task.Run(()=>Install(dataPath,credential,makeDesktop,autoStart));
+                    string directory=location.Text,dataPath=data.Text,credential=pairing.Text; bool makeDesktop=desktop.Checked,autoStart=startup.Checked;
+                    string destination=await Task.Run(()=>Install(directory,dataPath,credential,makeDesktop,autoStart));
                     stage="starting_client";
                     App.UpdateReport(stage,"running",destination);
                     string startArgs="--after-update"+(App.Worker&&App.Has(args,"--resume-service")?" --background --resume-service":"");
@@ -403,7 +431,7 @@ namespace ExperimentManagerDesktop {
             if(App.Has(args,"--apply-update"))Shown+=(s,e)=>install.PerformClick();
             ResumeLayout(true);
         }
-        internal static string Install(string dataPath,string credential,bool makeDesktop,bool autoStart,bool bootUpdate=false) {
+        internal static string Install(string installDir,string dataPath,string credential,bool makeDesktop,bool autoStart,bool bootUpdate=false) {
             Mutex active;
             if(Mutex.TryOpenExisting(App.InstanceKey,out active)) {active.Dispose();throw new Exception("此客户端已经运行。请通过客户端更新入口交接管理服务，或只退出旧管理代理和同角色客户端后安装；Docker 实验和待回传数据保留。");}
             using(var payload=Assembly.GetExecutingAssembly().GetManifestResourceStream("AppPayload")) using(var zip=new ZipArchive(payload,ZipArchiveMode.Read)) {
@@ -411,28 +439,15 @@ namespace ExperimentManagerDesktop {
                 using(var reader=new StreamReader(role.Open())) version=App.Text(App.Json.Deserialize<Dictionary<string,object>>(reader.ReadToEnd()),"version");
                 foreach(char c in version) if(!(char.IsLetterOrDigit(c)||c=='.'||c=='-')) throw new Exception("安装包版本无效");
                 if(string.IsNullOrEmpty(version)) throw new Exception("安装包版本无效");
-                string destination=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs","ExperimentManager",App.Role,version);
-                string ancestor=destination;
-                while(ancestor!=null) {if(Directory.Exists(ancestor)&&(File.GetAttributes(ancestor)&FileAttributes.ReparsePoint)!=0)throw new Exception("安装目录不能包含目录链接");ancestor=Path.GetDirectoryName(ancestor);}
-                Directory.CreateDirectory(destination);
-                string prefix=Path.GetFullPath(destination)+Path.DirectorySeparatorChar;
-                foreach(var entry in zip.Entries) {
-                    if(string.IsNullOrEmpty(entry.Name)) continue;
-                    string path=Path.GetFullPath(Path.Combine(destination,entry.FullName));
-                    if(!path.StartsWith(prefix,StringComparison.OrdinalIgnoreCase)||entry.FullName.Contains(":")) throw new Exception("安装包路径不安全");
-                    string current=Path.GetDirectoryName(path);
-                    while(current!=null && current.StartsWith(destination,StringComparison.OrdinalIgnoreCase)) {
-                        if(Directory.Exists(current)&&(File.GetAttributes(current)&FileAttributes.ReparsePoint)!=0) throw new Exception("安装目录不能包含目录链接");
-                        current=Path.GetDirectoryName(current);
-                    }
-                    Directory.CreateDirectory(Path.GetDirectoryName(path));
-                    using(var input=entry.Open()) using(var memory=new MemoryStream()) {
-                        input.CopyTo(memory); byte[] bytes=memory.ToArray();
-                        if(File.Exists(path)) { if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)throw new Exception("安装文件不能是链接");using(var hash=SHA256.Create()) if(Convert.ToBase64String(hash.ComputeHash(File.ReadAllBytes(path)))!=Convert.ToBase64String(hash.ComputeHash(bytes))) throw new Exception("同版本安装文件已被修改，请选择新的版本安装包："+entry.Name); }
-                        else File.WriteAllBytes(path,bytes);
-                    }
-                }
+                string destination=InstallLayout.CheckDirectory(installDir);
+                using(var change=new PackageChange()) {
                 var settings=App.ReadSettings();
+                if(!App.Worker&&(InstallLayout.Under(destination,dataPath)||
+                    (InstallLayout.Under(dataPath,destination)&&!InstallLayout.Under(dataPath,Path.Combine(destination,"Data")))))
+                    throw new IOException("安装目录内请使用 Data 子目录保存实验数据。");
+                string previous=App.Text(settings,"install_dir");
+                if(previous!=""&&Directory.Exists(previous))VerifyBackendStopped(previous,dataPath,settings);
+                change.Apply(zip,destination);
                 var stopped=VerifyBackendStopped(destination,dataPath,settings);
                 if(App.Worker&&stopped!=null) {
                     string distribution=App.Text(settings,"distribution");
@@ -453,15 +468,18 @@ namespace ExperimentManagerDesktop {
                 }
                 if(!App.Worker) DesktopSettings.SelectRoot(settings,dataPath);
                 if(App.Worker&&!string.IsNullOrWhiteSpace(credential)) settings["pairing_file"]=Path.GetFullPath(credential);
-                settings["installed_version"]=version;settings["desktop_shortcut"]=makeDesktop; App.SaveSettings(settings);
+                settings["installed_version"]=version;settings["desktop_shortcut"]=makeDesktop;settings["install_dir"]=destination;
                 if(App.Worker&&WorkerBoot.Managed)WorkerBoot.RefreshLauncher();
                 if(App.Worker&&WorkerBoot.Managed&&!bootUpdate&&File.Exists(WorkerBoot.SuspendPath))File.Delete(WorkerBoot.SuspendPath);
                 string target=Path.Combine(destination,App.Executable);
                 App.InstallShortcuts(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
                     Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.StartMenu),"Programs"),
-                    Directory.GetParent(destination).FullName,target,makeDesktop,App.Worker?"":App.Arguments("--data-root",dataPath));
+                    destination,target,makeDesktop,App.Worker?"":App.Arguments("--data-root",dataPath));
                 DesktopRuntime.SetAutoStart(autoStart,target,dataPath);
+                App.SaveSettings(settings);
+                change.Commit();
                 return destination;
+                }
             }
         }
         internal static Dictionary<string,object> VerifyBackendStopped(string destination,string dataPath,Dictionary<string,object> settings) {
@@ -572,7 +590,7 @@ namespace ExperimentManagerDesktop {
                 App.ClientTrace("settings_source",DesktopSettings.PhysicalPath(App.SettingsFile));
                 App.ClientTrace("workspace_selected",data.Text);
                 controls.Controls.Add(new Label {Text="数据目录",AutoSize=true},0,0); controls.Controls.Add(data,1,0);
-                var choose=new Button {Text="选择目录…",AutoSize=true}; choose.Click+=async(s,e)=>{using(var picker=new FolderBrowserDialog {SelectedPath=data.Text,Description="选择已有或新建的主控数据目录"}) if(picker.ShowDialog()==DialogResult.OK) {
+                var choose=new Button {Text="切换目录…",AutoSize=true}; choose.Click+=async(s,e)=>{using(var picker=new FolderBrowserDialog {SelectedPath=data.Text,Description="选择已有或新建的主控数据目录"}) if(picker.ShowDialog()==DialogResult.OK) {
                     string selected=Path.GetFullPath(picker.SelectedPath);if(string.Equals(selected,data.Text,StringComparison.OrdinalIgnoreCase))return;
                     await Execute(async()=>{var previous=await Controller("controller-status");if(App.Flag(previous,"running"))throw new InvalidOperationException("请先停用当前主控，再切换数据目录；节点中的 Docker 实验可继续运行。");DesktopSettings.SelectRoot(settings,selected);App.SaveSettings(settings);data.Text=DesktopSettings.Root(settings);RefreshLaunchers();});RefreshState();
                 }};controls.Controls.Add(choose,2,0);
@@ -580,7 +598,8 @@ namespace ExperimentManagerDesktop {
             layout.Controls.Add(controls);
             var actions=new FlowLayoutPanel {Dock=DockStyle.Top,AutoSize=true};
             AddButton(actions,App.Worker?"启用算力":"打开工作空间",()=> { if(App.Worker) StartWorker(); else OpenController(); });
-            AddButton(actions,"停用并释放 Docker / WSL",()=>Stop());
+            AddButton(actions,App.Worker?"停用并释放 Docker / WSL":"停用中控",()=>Stop());
+            AddButton(actions,"迁移数据…",()=>MoveData());
             if(App.Worker) AddButton(actions,"显卡设置",()=>OpenGpuSettings());
             if(App.Worker) AddButton(actions,"暂停 / 恢复",()=>OpenComputeSettings());
             AddButton(actions,"刷新状态",()=>RefreshState()); AddButton(actions,"打开日志",()=>App.OpenFile(lastLog));
@@ -613,7 +632,7 @@ namespace ExperimentManagerDesktop {
             Controls.Add(layout);
             tray=new NotifyIcon { Icon=trayIcons.TrayIcon,Text=App.Title,Visible=true };
             var menu=new ContextMenuStrip(); menu.Items.Add(App.Worker?"打开算力客户端":"打开实验台",null,(s,e)=>OpenFromTray());
-            menu.Items.Add("停用并释放 Docker / WSL",null,(s,e)=>Stop());
+            menu.Items.Add(App.Worker?"停用并释放 Docker / WSL":"停用中控",null,(s,e)=>Stop());
             menu.Items.Add("检查更新…",null,(s,e)=>CheckUpdates());
             menu.Items.Add(App.Worker?"设置":"设置 · 开机自启与更新",null,(s,e)=>{ShowStatus();if(workerTabs!=null)workerTabs.SelectedIndex=1;});
             menu.Items.Add(App.Worker?"日志":"状态与日志",null,(s,e)=>{ShowStatus();if(workerTabs!=null)workerTabs.SelectedIndex=2;}); menu.Items.Add("退出",null,(s,e)=>ExitFromTray()); tray.ContextMenuStrip=menu;tray.DoubleClick+=(s,e)=>OpenFromTray();
@@ -958,7 +977,7 @@ namespace ExperimentManagerDesktop {
         internal void OpenFromTray(){if(App.Worker)ShowStatus();else OpenController();}
         void RefreshLaunchers() {
             if(App.Worker)return;
-            string installRoot=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs","ExperimentManager",App.Role);
+            string installRoot=App.Text(settings,"install_dir",InstallLayout.Legacy);
             string target=Path.Combine(App.Package,App.Executable);
             if(!App.OwnsShortcutTarget(target,installRoot))return;
             App.InstallShortcuts(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
@@ -1069,6 +1088,50 @@ namespace ExperimentManagerDesktop {
             using(var form=new WorkerGpuForm((action,options)=>WorkerCommand(action,options))) form.ShowDialog(this);
             Display(await WorkerCommand("status"));
         });}
+        async void MoveData() {
+            if(busy||hostLoop.Applying||pumpingUpdates)return;
+            await Execute(async()=>{
+                timer.Stop();
+                try {
+                    string distroName=App.Worker?SelectedDistribution:"";
+                    string source=App.Worker?WorkerMigration.DistributionPath(distroName):data.Text;
+                    string target;
+                    using(var picker=new FolderBrowserDialog {Description="当前目录："+source+"。请选择空的目标文件夹。",SelectedPath=App.Package}) {
+                        if(picker.ShowDialog()!=DialogResult.OK)return;
+                        target=picker.SelectedPath;
+                    }
+                    if(WorkerDataMove.Same(source,target))return;
+                    if(InstallLayout.Under(target,App.Package)&&!InstallLayout.Under(target,Path.Combine(App.Package,"Data")))
+                        throw new IOException("安装目录内请使用 Data 子目录存放数据。");
+                    string prompt=App.Worker?"移动整个 "+distroName+" 虚拟磁盘，包括此 Ubuntu 中的其他文件。请先停用算力并关闭 Ubuntu。":
+                        "复制并校验工作空间，切换后保留原目录作为备份。请先停用中控，等待实验结束。";
+                    if(MessageBox.Show(this,prompt+"\n\n从 "+source+"\n到 "+target,App.Title,MessageBoxButtons.OKCancel,MessageBoxIcon.Question)!=DialogResult.OK)return;
+                    summary.Text="正在迁移并校验数据…";
+                    if(App.Worker) {
+                        if(WorkerMigration.Pending||WorkerMigration.Running||!deactivated&& !WorkerBoot.Managed)
+                            throw new IOException("请先停用算力并完成其他迁移。");
+                        await Task.Run(()=>WorkerDataMove.MoveOffline(distroName,target));
+                        summary.Text="已核实 Ubuntu 磁盘位置："+target;
+                    } else {
+                        if(App.Flag(await Controller("controller-status"),"running"))throw new IOException("请先停用中控，再迁移数据。");
+                        var result=await Task.Run(()=>App.CommandWithTimeout(86400000,Path.Combine(App.Package,"runtime","python.exe"),
+                            "-m","expman.desktop","controller-copy-workspace","--root",source,"--destination",target));
+                        if(App.Text(result,"status")!="verified"||!WorkerDataMove.Same(target,App.Text(result,"data_root")))throw new IOException("目标未通过校验，继续使用原目录。");
+                        var previous=new Dictionary<string,object>(settings);
+                        try {
+                            DesktopSettings.SelectRoot(settings,target);settings["hub_initialized"]=true;settings["workspace_id"]=App.Text(result,"workspace_id");
+                            data.Text=target;App.SaveSettings(settings);RefreshLaunchers();
+                        } catch {
+                            data.Text=source;settings.Clear();foreach(var pair in previous)settings[pair.Key]=pair.Value;
+                            App.SaveSettings(settings);RefreshLaunchers();throw;
+                        }
+                        summary.Text="数据已迁移到 "+target+"。原目录已保留。";
+                    }
+                    MessageBox.Show(this,summary.Text,App.Title);
+                } catch(Exception error){MessageBox.Show(this,error.Message,App.Title,MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+                finally {timer.Start();}
+            });
+        }
         async void OpenComputeSettings(){await Execute(async()=>{
             var value=await WorkerCommand("compute-policy");
             object raw;var policy=value.TryGetValue("policy",out raw)?raw as Dictionary<string,object>:null;
@@ -1187,10 +1250,13 @@ namespace ExperimentManagerDesktop {
                 else if(!string.IsNullOrEmpty(installedVersion))displayText+=" · 已安装后台版本："+installedVersion+"（当前未运行）";
                 string lastVersion=App.Text(value,"last_run_version");
                 if(!App.Flag(value,"running")&&!string.IsNullOrEmpty(lastVersion))displayText+="\n上次运行版本："+lastVersion;
+                if(state=="stopped")InstallCleanup.AfterVerification(installedVersion);
                 if(startingAfterUpdate&&state=="stopped"&&UpdateService.BackendMatchesRelease(installedVersion,App.Version)) {
                     App.UpdateReport("backend_install","completed",installedVersion+"；后台保持停止");startingAfterUpdate=false;
                 }
             } else if(!string.IsNullOrEmpty(backendVersion))displayText+="\n客户端版本："+App.Version+" · 后台版本："+backendVersion;
+            if(App.Flag(value,"running")&&(App.Worker?(state=="online"||state=="offline"):App.Flag(value,"responsive")))
+                InstallCleanup.AfterVerification(backendVersion);
             if(startingAfterUpdate&&App.Flag(value,"running")&&(App.Worker||App.Flag(value,"responsive"))&&UpdateService.BackendMatchesRelease(backendVersion,App.Version)) {
                 App.UpdateReport("backend_start","completed",backendVersion);startingAfterUpdate=false;
             }

@@ -105,7 +105,7 @@ namespace ExperimentManagerDesktop {
             return "$ErrorActionPreference='Stop'\n$root=Split-Path -Parent $PSCommandPath\n$previous=''\nwhile($true){\n"+
                 "$s=Get-Content -LiteralPath (Join-Path $root 'settings.json') -Encoding UTF8 -Raw | ConvertFrom-Json\n"+
                 "$v=[string]$s.installed_version\nif($v -notmatch '^\\d+\\.\\d+\\.\\d+([-.][A-Za-z0-9.]+)?$' -or $v -eq $previous){throw 'Invalid installed version for boot handoff'}\n"+
-                "$exe=Join-Path $env:LOCALAPPDATA ('Programs\\ExperimentManager\\Worker\\'+$v+'\\ExLabWorker.exe')\n"+
+                "if($s.install_dir){$exe=Join-Path $s.install_dir 'ExLabWorker.exe'}else{$exe=Join-Path $env:LOCALAPPDATA ('Programs\\ExperimentManager\\Worker\\'+$v+'\\ExLabWorker.exe')}\n"+
                 // Waiting for the process tree would also wait for the WSL hold.
                 "$p=Start-Process -FilePath $exe -ArgumentList '--boot-run' -WindowStyle Hidden -PassThru\n$p.WaitForExit()\n"+
                 "if($p.ExitCode -ne "+StartInstalledVersion+"){exit $p.ExitCode}\n$previous=$v\n}\n";
@@ -117,7 +117,7 @@ namespace ExperimentManagerDesktop {
         }
         internal static void Register(WorkerBootConfig c,string password) {
             Validate(c);
-            string installed=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs","ExperimentManager","Worker",App.Version);
+            string installed=App.Text(App.ReadSettings(),"install_dir",Path.Combine(InstallLayout.Legacy,App.Version));
             if(!String.Equals(Path.GetFullPath(App.Package),Path.GetFullPath(installed),StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("请先安装此版本，再配置开机任务。");
             if(String.IsNullOrEmpty(password))throw new ArgumentException("请输入 Windows 账户密码（不是 PIN），由任务计划程序保存。");
             if(!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))throw new UnauthorizedAccessException("创建开机任务需要管理员权限。");
@@ -234,6 +234,7 @@ namespace ExperimentManagerDesktop {
                                 throw new IOException("主控要求接通电源，尚未确认供电；保持等待。");
                             var current=Command(c,"status");
                             if(App.Flag(current,"running")&&(App.Text(current,"status")=="online"||App.Text(current,"status")=="offline")) {
+                                InstallCleanup.AfterVerification(App.Text(current,"version"));
                                 hold=EnsureHold(c,hold);
                                 host.ObserveRuntime("ready",DesktopHostControl.Activation(desired));
                                 if(desired!=null)host.Observe(App.Text(desired,"intent"),"retained","Docker / WSL 已启用，Worker 正在运行。");

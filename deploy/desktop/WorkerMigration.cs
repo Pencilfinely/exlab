@@ -287,7 +287,7 @@ namespace ExperimentManagerDesktop {
             if(String.IsNullOrWhiteSpace(source)||source.StartsWith("-")||source.StartsWith("docker-desktop",StringComparison.OrdinalIgnoreCase))throw new IOException("请选择原 Worker 的 Ubuntu。");
             if(String.IsNullOrEmpty(password))throw new IOException("请输入 Windows 账户密码（不是 PIN）。");
             if(!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))throw new IOException("请先使用同一账户授权管理员权限。");
-            string installed=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs","ExperimentManager","Worker",App.Version);
+            string installed=App.Text(App.ReadSettings(),"install_dir",Path.Combine(InstallLayout.Legacy,App.Version));
             if(!String.Equals(Path.GetFullPath(installed),Path.GetFullPath(App.Package),StringComparison.OrdinalIgnoreCase))throw new IOException("请先安装当前版本，再打开一键迁移。");
             WorkerBoot.CheckCredentials(password);
             progress.Report("正在检测原节点、镜像、数据位置与磁盘空间…");

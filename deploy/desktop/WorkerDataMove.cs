@@ -104,12 +104,25 @@ namespace ExperimentManagerDesktop {
             if(Same(current,before)&&Matches(before,job,fingerprint))return false;
             throw new IOException("无法确认 WSL 改盘结果，已停止后续操作并保留文件。请检查磁盘登记；不要删除或注销 Ubuntu。\n原位置："+before+"\n目标位置："+after);
         }
-        internal static void Move(WorkerDataPlan plan,Dictionary<string,object> job,Action save,Func<string[],string> run,Func<string,string> disk,Func<string,string> identity,Func<string,string> fingerprint=null) {
+        internal static void MoveOffline(string distribution,string target) {
+            if(String.IsNullOrWhiteSpace(distribution)||distribution.StartsWith("-")||distribution.StartsWith("docker-desktop",StringComparison.OrdinalIgnoreCase))
+                throw new IOException("请选择 Worker 使用的 Ubuntu。");
+            if(WorkerBoot.Managed&&App.Text(App.Read(WorkerBoot.StatusPath),"status")!="released")
+                throw new IOException("请先停用无人值守算力并等待资源释放。");
+            var plan=Plan(distribution,target,null,0);
+            if(!plan.Moving)return;
+            plan.RequireSpace();
+            var job=new Dictionary<string,object>{{"source",distribution}};
+            string receipt=Path.Combine(App.SettingsRoot,"disk-move.json");
+            RequireWindow(distribution,WorkerMigration.Management("--list","--running","--quiet"),false);
+            Move(plan,job,()=>App.Write(receipt,job),WorkerMigration.Management,WorkerDisk.RegisteredDisk,WorkerMigration.DistributionId,null,true);
+        }
+        internal static void Move(WorkerDataPlan plan,Dictionary<string,object> job,Action save,Func<string[],string> run,Func<string,string> disk,Func<string,string> identity,Func<string,string> fingerprint=null,bool offline=false) {
             fingerprint=fingerprint??WorkerDisk.Identifier;
             if(!plan.Moving)return;
             ValidateTarget(plan.SourceDisk,plan.TargetFolder,App.Text(job,"path"));plan.RequireSpace();
             if(!Same(disk(plan.Distribution),plan.SourceDisk)||identity(plan.Distribution)!=plan.DistributionId)throw new IOException("Ubuntu 磁盘登记已变化，请重新检测。");
-            run(new[]{"--terminate",plan.Distribution});
+            if(!offline)run(new[]{"--terminate",plan.Distribution});
             foreach(string name in run(new[]{"--list","--running","--quiet"}).Replace("\0","").Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries))
                 if(String.Equals(name.Trim(),plan.Distribution,StringComparison.OrdinalIgnoreCase))throw new IOException("Ubuntu 尚未退出，请稍后重试。");
             job["move_from"]=plan.SourceDisk;job["move_to"]=plan.TargetDisk;job["move_distribution_id"]=plan.DistributionId;

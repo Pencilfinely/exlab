@@ -131,7 +131,7 @@ class WorkerServiceTests(unittest.TestCase):
         result = service.logs(self.root, lines=2)
         self.assertEqual(result['lines'], ['[redacted]', 'last'])
 
-    def test_install_copies_versioned_software_without_altering_config(self):
+    def test_install_copies_managed_software_without_altering_config(self):
         before = self.config_path.read_bytes()
         with patch.object(service, '_require_linux'), patch.object(service.Path, 'home', return_value=self.home):
             result = service.install(self.root, config=str(self.config_path), backend='detached', start_now=False)
@@ -168,7 +168,8 @@ class WorkerServiceTests(unittest.TestCase):
             spawn.assert_not_called()
             setup.assert_not_called()
         updated = common.read_json(self.root / 'service.json')
-        self.assertNotEqual(updated['package_dir'], old_settings['package_dir'])
+        self.assertEqual(updated['package_dir'], old_settings['package_dir'])
+        self.assertNotEqual(updated['package_digest'], old_settings['package_digest'])
         self.assertEqual(updated['version'], '0.4.0')
         self.assertEqual(updated['config'], old_settings['config'])
         self.assertEqual(updated['node_id'], old_settings['node_id'])
