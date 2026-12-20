@@ -54,6 +54,8 @@ cd mobile/android
 
 已分发 APK 的后续更新必须沿用原签名材料、包名，并递增 `versionCode`；不要使用临时 CI 运行器新建的调试密钥。0.5.22 继续沿用原本机调试密钥，版本码由 12 增至 13。原密钥应单独安全备份，不能提交仓库；本机丢失密钥后不能直接覆盖原安装。桌面发布工作流不自动发布临时签名的 APK。
 
+0.6.30 起工程版本为 `0.6.30`、versionCode `14`（Android）与 versionCode `1000012`（HarmonyOS）。从本仓库构建的调试 APK 仍使用 `.runtime/mobile-toolchains/android-user/debug.keystore`，签名证书 SHA-256 与 0.5.22 已分发包一致，可覆盖升级并保留配对数据。
+
 当前测试包的交付名称为 `ExLabMonitor-0.5.22-android-debug.apk`，与桌面安装包一同放在 `dist/0.5.22/`（相对仓库根目录），校验值写入 `SHA256SUMS.txt`。它沿用原 Android 调试签名和应用标识，以便覆盖升级并保留 WebView 配对数据；真机验收仍需实际手机执行。
 
 0.5.2 之前的旧 APK 首次需要覆盖安装新版，之后在顶部“更新”检查、下载、校验并调用系统安装器。包名、版本、SHA-256 与当前安装的签名必须一致，安装由系统确认。若鸿蒙 6 的安卓兼容环境没有安装器或安装权限页面，可导出已校验 APK，再由原兼容环境覆盖安装。不要卸载原应用，以免清除配对。移动网页本身随主控升级更新，无需单独安装。
@@ -89,6 +91,8 @@ Mate 70 Pro / HarmonyOS 6 也可以先尝试通过卓易通安装此 APK。[华�
 ## 验证边界
 
 共用界面具备 Python HTTP 集成测试、JavaScript 逻辑测试和手机宽度浏览器验证。**Android 测试 APK 已生成并通过编译、Lint 和签名验证；鸿蒙工程尚未编译，签名 HAP 未生成，Android 和 Mate 70 Pro 真机验收均未执行。** 编译结果不代表真机兼容性验收完成。
+
+0.6.30 的 Android 构建只完成单元测试与 APK 编译：本机离线缓存缺少 Lint 依赖（`com.android.tools.lint:lint-gradle:31.7.3`），`:app:lintDebug` 未能执行；鸿蒙工程仍未编译。
 
 2026-10-23 / 0.5.22 构建验证：
 

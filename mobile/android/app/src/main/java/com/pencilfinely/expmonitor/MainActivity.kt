@@ -2,13 +2,13 @@ package com.pencilfinely.expmonitor
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.graphics.Color
 import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -26,8 +26,7 @@ class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var updates: MonitorUpdateDialog
     private val reconnect = Runnable { if (resumed && failedLoad) browser?.loadUrl("$origin/mobile/" + (pairing?.let { "#pair=$it" } ?: "")) }
-    private val green = Color.rgb(35, 79, 65)
-    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+    private fun dp(value: Int) = MonitorTheme.dp(this, value)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -48,7 +47,7 @@ class MainActivity : Activity() {
     private fun layout(): LinearLayout {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(244, 246, 241))
+            setBackgroundColor(MonitorTheme.color(this@MainActivity, R.color.bg))
         }
         root.setOnApplyWindowInsetsListener { view, insets ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -81,31 +80,57 @@ class MainActivity : Activity() {
         browser = null
         val root = layout()
         val scroll = ScrollView(this)
-        val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(32), dp(24), dp(24)) }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(MonitorTheme.SPACE_XL), dp(MonitorTheme.SPACE_XXL), dp(MonitorTheme.SPACE_XL), dp(MonitorTheme.SPACE_XL))
+        }
         scroll.addView(form); root.addView(scroll)
-        form.addView(TextView(this).apply { setText(R.string.connection_title); textSize = 25f; setTextColor(green) })
-        form.addView(TextView(this).apply { setText(R.string.connection_hint); setPadding(0, dp(18), 0, dp(18)) })
+        form.addView(TextView(this).apply { setText(R.string.connection_title); MonitorTheme.title(this) })
+        form.addView(TextView(this).apply {
+            setText(R.string.connection_hint); MonitorTheme.body(this, R.color.text_2)
+            setPadding(0, dp(MonitorTheme.SPACE_M), 0, dp(MonitorTheme.SPACE_L))
+        })
         val address = EditText(this).apply {
             setHint(R.string.address_hint)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             setSingleLine(true)
             setText(getSharedPreferences("connection", MODE_PRIVATE).getString("origin", ""))
+            MonitorTheme.field(this)
         }
-        val allowHttp = CheckBox(this).apply { setText(R.string.allow_private_http); isChecked = getSharedPreferences("connection", MODE_PRIVATE).getBoolean("allow_http", false) }
-        val error = TextView(this).apply { setTextColor(Color.rgb(156, 58, 52)); setPadding(0, dp(10), 0, dp(10)) }
+        val allowHttp = CheckBox(this).apply {
+            setText(R.string.allow_private_http)
+            isChecked = getSharedPreferences("connection", MODE_PRIVATE).getBoolean("allow_http", false)
+            MonitorTheme.checkbox(this)
+        }
+        val error = TextView(this).apply {
+            MonitorTheme.body(this, R.color.danger)
+            setPadding(0, dp(MonitorTheme.SPACE_S), 0, dp(MonitorTheme.SPACE_S))
+        }
+        val progress = ProgressBar(this).apply { isIndeterminate = true; visibility = View.GONE; MonitorTheme.progress(this) }
+        val connect = Button(this).apply { setText(R.string.connect); MonitorTheme.primaryButton(this) }
         form.addView(address); form.addView(allowHttp); form.addView(error)
+        form.addView(connect); form.addView(progress)
         form.addView(Button(this).apply {
-            setText(R.string.connect)
-            setOnClickListener {
+            text = getString(R.string.monitor_check_version, BuildConfig.VERSION_NAME)
+            MonitorTheme.ghostButton(this)
+            setOnClickListener { updates.show() }
+        })
+        connect.setOnClickListener {
+            // Disable the action and show progress first; the WebView is created on the next frame.
+            connect.isEnabled = false; progress.visibility = View.VISIBLE
+            handler.postDelayed({
+                if (isFinishing || isDestroyed) return@postDelayed
                 try {
                     val connection = ControllerConnection.parse(address.text.toString(), allowHttp.isChecked)
                     origin = connection.origin; pairing = connection.pairing
                     getSharedPreferences("connection", MODE_PRIVATE).edit().putString("origin", origin).putBoolean("allow_http", allowHttp.isChecked).apply()
                     openMonitor()
-                } catch (failure: Exception) { error.text = failure.message ?: "请输入主控地址或配对链接" }
-            }
-        })
-        form.addView(Button(this).apply { text = getString(R.string.monitor_check_version, BuildConfig.VERSION_NAME); setOnClickListener { updates.show() } })
+                } catch (failure: Exception) {
+                    connect.isEnabled = true; progress.visibility = View.GONE
+                    error.text = failure.message ?: getString(R.string.connect_failed_fallback)
+                }
+            }, 120)
+        }
     }
 
     private fun sameOrigin(value: String): Boolean = try {
@@ -117,19 +142,37 @@ class MainActivity : Activity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun openMonitor() {
         val root = layout()
-        val toolbar = LinearLayout(this).apply { gravity = android.view.Gravity.END }
-        val status = TextView(this).apply { text = ""; textSize = 12f; setPadding(dp(16), dp(10), dp(16), dp(10)); visibility = View.GONE }
-        toolbar.addView(Button(this).apply { text = "连接"; setBackgroundColor(Color.TRANSPARENT); setTextColor(green); setOnClickListener { showConnection() } })
-        toolbar.addView(Button(this).apply { text = "更新"; setBackgroundColor(Color.TRANSPARENT); setTextColor(green); setOnClickListener { updates.show() } })
-        root.addView(toolbar); root.addView(status)
+        val toolbar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END
+            setBackgroundColor(MonitorTheme.color(this@MainActivity, R.color.surface))
+            setPadding(dp(MonitorTheme.SPACE_L), dp(MonitorTheme.SPACE_S), dp(MonitorTheme.SPACE_L), dp(MonitorTheme.SPACE_S))
+        }
+        val status = TextView(this).apply {
+            text = ""; MonitorTheme.caption(this, R.color.text_2)
+            setPadding(dp(MonitorTheme.SPACE_L), dp(MonitorTheme.SPACE_S), dp(MonitorTheme.SPACE_L), dp(MonitorTheme.SPACE_S))
+            visibility = View.GONE
+        }
+        val divider = View(this).apply { setBackgroundColor(MonitorTheme.color(this@MainActivity, R.color.divider)) }
+        toolbar.addView(Button(this).apply { setText(R.string.toolbar_change); MonitorTheme.ghostButton(this); setOnClickListener { showConnection() } })
+        toolbar.addView(Button(this).apply { setText(R.string.toolbar_update); MonitorTheme.ghostButton(this); setOnClickListener { updates.show() } })
+        root.addView(toolbar)
+        root.addView(divider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+        root.addView(status)
         val web = WebView(this)
         val frame = FrameLayout(this)
         val waiting = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = android.view.Gravity.CENTER
-            setPadding(dp(28), dp(28), dp(28), dp(28)); visibility = View.GONE
-            addView(TextView(this@MainActivity).apply { setText(R.string.app_name); textSize = 25f; setTextColor(green) })
-            addView(TextView(this@MainActivity).apply { text = "已保存配对 · 等待实验台上线"; textSize = 14f; setPadding(0, dp(18), 0, dp(24)) })
-            addView(Button(this@MainActivity).apply { text = "立即重试"; setOnClickListener { handler.removeCallbacks(reconnect); handler.post(reconnect) } })
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+            setPadding(dp(MonitorTheme.SPACE_XL), dp(MonitorTheme.SPACE_XL), dp(MonitorTheme.SPACE_XL), dp(MonitorTheme.SPACE_XL))
+            visibility = View.GONE
+            addView(TextView(this@MainActivity).apply { setText(R.string.app_name); MonitorTheme.title(this); gravity = Gravity.CENTER })
+            addView(TextView(this@MainActivity).apply {
+                setText(R.string.waiting_body); MonitorTheme.body(this, R.color.text_2); gravity = Gravity.CENTER
+                setPadding(0, dp(MonitorTheme.SPACE_M), 0, dp(MonitorTheme.SPACE_XL))
+            })
+            addView(Button(this@MainActivity).apply {
+                setText(R.string.retry_now); MonitorTheme.primaryButton(this)
+                setOnClickListener { handler.removeCallbacks(reconnect); handler.post(reconnect) }
+            })
         }
         frame.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         frame.addView(waiting, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -144,6 +187,11 @@ class MainActivity : Activity() {
             setSupportMultipleWindows(false)
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
+        fun showStatus(value: CharSequence, failure: Boolean) {
+            status.text = value
+            status.setTextColor(MonitorTheme.color(this, if (failure) R.color.danger else R.color.text_2))
+            status.visibility = View.VISIBLE
+        }
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = !sameOrigin(request.url.toString())
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
@@ -153,8 +201,7 @@ class MainActivity : Activity() {
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
                 handler.cancel()
                 failedLoad = true; waiting.visibility = View.VISIBLE; web.visibility = View.INVISIBLE
-                status.visibility = View.VISIBLE
-                status.setText(R.string.certificate_error)
+                showStatus(getString(R.string.certificate_error), true)
             }
             override fun onPageCommitVisible(view: WebView, url: String) {
                 if (sameOrigin(url) && !failedLoad) { pairing = null; handler.removeCallbacks(reconnect); status.visibility = View.GONE; waiting.visibility = View.GONE; web.visibility = View.VISIBLE }
@@ -164,14 +211,14 @@ class MainActivity : Activity() {
             }
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (request.isForMainFrame) {
-                    failedLoad = true; status.visibility = View.VISIBLE; status.text = "等待实验台上线，自动重连中…"
+                    failedLoad = true; showStatus(getString(R.string.status_waiting), false)
                     waiting.visibility = View.VISIBLE; web.visibility = View.INVISIBLE
                     handler.removeCallbacks(reconnect); if (resumed) handler.postDelayed(reconnect, 5000)
                 }
             }
             override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
                 if (request.isForMainFrame) {
-                    status.visibility = View.VISIBLE; status.text = getString(R.string.http_error, response.statusCode)
+                    showStatus(getString(R.string.http_error, response.statusCode), true)
                     failedLoad = true; waiting.visibility = View.VISIBLE; web.visibility = View.INVISIBLE
                     if (response.statusCode >= 500) { handler.removeCallbacks(reconnect); if (resumed) handler.postDelayed(reconnect, 5000) }
                 }

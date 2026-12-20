@@ -5,18 +5,20 @@ function parseConnection(text){
   text=text.trim();if(text.startsWith('exlab://connect/')){let raw=text.slice('exlab://connect/'.length).replace(/-/g,'+').replace(/_/g,'/');text=new TextDecoder().decode(Uint8Array.from(atob(raw.padEnd(Math.ceil(raw.length/4)*4,'=')),c=>c.charCodeAt(0)));}
   if(text.length>16384)throw new Error('连接凭证过大');return JSON.parse(text);
 }
-async function createWorkerConnection(copyToClipboard){
+async function createWorkerConnection(copyToClipboard,trigger){
   const form=$('pair-form');if(!form.reportValidity())return;
   for(const button of form.querySelectorAll('button'))button.disabled=true;
   try{
-    const pairing=await api('/api/enroll',{node_id:$('pair-name').value.trim(),hub_url:$('pair-url').value.trim()});
-    if(copyToClipboard){await writeClipboardText(connectionCode(pairing));notify('Worker 凭证已复制。到算力端点击“粘贴连接凭证”。');}
-    else downloadContent(JSON.stringify(pairing,null,2),pairing.node_id+'.pairing.json','application/json');
-    form.hidden=true;await refresh();
-  }catch(error){notify(error.message);}finally{for(const button of form.querySelectorAll('button'))button.disabled=false;}
+    await withBusy(trigger,async()=>{
+      const pairing=await api('/api/enroll',{node_id:$('pair-name').value.trim(),hub_url:$('pair-url').value.trim()});
+      if(copyToClipboard){await writeClipboardText(connectionCode(pairing));notify('连接凭证已复制。到算力端点击“粘贴连接凭证”。');}
+      else downloadContent(JSON.stringify(pairing,null,2),pairing.node_id+'.pairing.json','application/json');
+      form.hidden=true;await refresh();
+    });
+  }catch(error){notify('创建连接凭证失败：'+error.message);}finally{for(const button of form.querySelectorAll('button'))button.disabled=false;}
 }
-$('pair-copy').onclick=()=>void createWorkerConnection(true);
-$('pair-form').onsubmit=event=>{event.preventDefault();void createWorkerConnection(false);};
+$('pair-copy').onclick=()=>void createWorkerConnection(true,$('pair-copy'));
+$('pair-form').onsubmit=event=>{event.preventDefault();void createWorkerConnection(false,event.submitter||null);};
 async function loadCenterSettings(){
   try{
     centerSettings=await api('/api/local/centers/status');
@@ -40,7 +42,7 @@ $('center-join-form').onsubmit=async event=>{
 };
 $('center-sync').onclick=async()=>{try{await api('/api/local/centers/sync',{});await loadCenterSettings();notify('副本已更新。');}catch(error){notify('同步未完成：'+error.message);}};
 $('center-promote').onclick=async()=>{
-  if(!confirm('将先冻结原主控，完整同步项目与结果，再由这台电脑接管调度。需要原主控在线，交接完成后可将它关机。继续吗？'))return;
+  if(!await askDialog({title:'由本机接管调度',message:'将先冻结原主控，完整同步项目与结果，再由这台电脑接管调度。\n\n需要原主控在线，交接完成后可将它关机。',confirmLabel:'接管调度',danger:true}))return;
   const button=$('center-promote');button.disabled=true;button.textContent='正在交接…';
   try{await api('/api/local/centers/promote',{});localImportAvailable=null;await loadCenterSettings();await refresh();notify('这台 Center 已接管。算力端会使用同步的备用地址重新连接。');}
   catch(error){notify('交接尚未完成：'+error.message+'。请保持两台 Center 在线，在此重试交接。');}finally{button.disabled=false;button.textContent='由本机接管调度';}

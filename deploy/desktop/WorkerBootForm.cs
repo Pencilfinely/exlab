@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Security.Principal;
@@ -7,18 +8,20 @@ using System.Windows.Forms;
 
 namespace ExperimentManagerDesktop {
     internal sealed class WorkerBootForm:Form {
-        readonly TextBox distribution=new TextBox {Width=340},linuxUser=new TextBox {Width=340},serviceRoot=new TextBox {Width=580};
-        readonly TextBox password=new TextBox {Width=340,UseSystemPasswordChar=true};
-        readonly Label status=new Label {AutoSize=true,MaximumSize=new Size(640,0)};
-        readonly Button enable=new Button {Text="开启",AutoSize=true,Enabled=false};
-        readonly CheckBox dedicated=new CheckBox {Text="此 Ubuntu 专供 Worker 使用，释放资源时允许关闭它",AutoSize=true};
+        readonly TextBox distribution=UiTheme.NewField(340,false),linuxUser=UiTheme.NewField(340,false),serviceRoot=UiTheme.NewField(580,false);
+        readonly TextBox password=UiTheme.NewField(340,true);
+        readonly Label status=UiTheme.NewText("",640,UiRole.Body);
+        readonly Button enable=UiTheme.NewButton("开启开机启动",UiRole.Primary);
+        readonly CheckBox dedicated=UiTheme.NewCheck("此 Ubuntu 专供 Worker 使用，释放资源时允许关闭它");
+        readonly UiProgress busyBar=UiTheme.NewProgress(4);
         WorkerBootConfig checkedConfig;bool working;
         internal WorkerBootForm(string ownerSid=null) {
             if(ownerSid!=null&&ownerSid!=WindowsIdentity.GetCurrent().User.Value)throw new InvalidOperationException("请使用拥有 WSL 的同一 Windows 账户提升权限，不能切换管理员账户。");
-            Text="Worker · 开机启动设置";Size=new Size(740,650);MinimumSize=Size;Font=new Font("Microsoft YaHei UI",10);StartPosition=FormStartPosition.CenterParent;
-            var layout=new FlowLayoutPanel {Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new Padding(20)};Controls.Add(layout);
-            layout.Controls.Add(new Label {Text="开机启动设置",AutoSize=true,Font=new Font(Font.FontFamily,15,FontStyle.Bold)});
-            layout.Controls.Add(new Label {Text="已有独立环境：检测通过后开启。",AutoSize=true});
+            Text="Worker · 开机启动设置";Size=UiTheme.Sz(740,650);MinimumSize=Size;StartPosition=FormStartPosition.CenterParent;
+            // Execute() toggles Controls[0]; the layout panel must stay the first child.
+            var layout=new FlowLayoutPanel {Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=UiTheme.Pad(UiTheme.Space5)};Controls.Add(layout);
+            layout.Controls.Add(UiTheme.NewHeading("开机启动设置",640));
+            layout.Controls.Add(UiTheme.NewCopy("已有独立环境：检测通过后开启。",640));
             Add(layout,"WSL 发行版",distribution);Add(layout,"Linux 普通用户名",linuxUser);Add(layout,"Worker 服务目录（可留空）",serviceRoot);
             Add(layout,"Windows 账户 "+WindowsIdentity.GetCurrent().Name+" 的密码（不是 PIN）",password);
             layout.Controls.Add(dedicated);
@@ -26,17 +29,17 @@ namespace ExperimentManagerDesktop {
             dedicated.Checked=saved.DedicatedDistribution;
             password.Enabled=new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
             EventHandler changed=(s,e)=>{checkedConfig=null;enable.Enabled=false;};distribution.TextChanged+=changed;linuxUser.TextChanged+=changed;serviceRoot.TextChanged+=changed;
-            var actions=new FlowLayoutPanel {AutoSize=true,MaximumSize=new Size(660,0)};layout.Controls.Add(actions);
-            var check=new Button {Text="检测独立环境",AutoSize=true};actions.Controls.Add(check);check.Click+=async(s,e)=>await Execute(async()=>{
+            var actions=UiTheme.NewRow(660);layout.Controls.Add(actions);
+            var check=UiTheme.NewButton("检测独立环境",UiRole.Secondary);actions.Controls.Add(check);check.Click+=async(s,e)=>await Execute(async()=>{
                 var c=new WorkerBootConfig {Distribution=distribution.Text.Trim(),LinuxUser=linuxUser.Text.Trim(),ServiceRoot=serviceRoot.Text.Trim(),OwnerSid=WindowsIdentity.GetCurrent().User.Value};
                 if(String.IsNullOrWhiteSpace(c.Distribution)||c.Distribution.StartsWith("-")||!System.Text.RegularExpressions.Regex.IsMatch(c.LinuxUser,"\\A[a-z_][a-z0-9_-]*\\z")||c.LinuxUser=="root")throw new ArgumentException("请填写发行版和原节点的普通 Linux 用户名。");
-                status.Text="正在检测 Docker、GPU 和节点身份…";
+                UiTheme.ShowProgress(status,"正在检测 Docker、GPU 和节点身份…");
                 var result=await Task.Run(()=>WorkerBoot.Inspect(c));
                 if(!App.Flag(result,"ready"))throw new InvalidOperationException(App.Text(result,"detail"));
                 c.ServiceRoot=App.Text(result,"service_root");c.NodeId=App.Text(result,"node_id");c.EngineId=App.Text(result,"engine_id");c.EngineService=App.Text(result,"engine_service");WorkerBoot.Validate(c);
-                checkedConfig=c;enable.Enabled=true;status.Text=App.Text(result,"detail")+"\n节点："+c.NodeId+"。未登录重启验收尚未完成。";
+                checkedConfig=c;enable.Enabled=true;UiTheme.Show(status,App.Text(result,"detail")+"\n节点："+c.NodeId+"。未登录重启验收尚未完成。",UiRole.StatusOk);
             });
-            actions.Controls.Add(enable);enable.Click+=async(s,e)=>await Execute(async()=>{
+            enable.Enabled=false;actions.Controls.Add(enable);enable.Click+=async(s,e)=>await Execute(async()=>{
                 if(checkedConfig==null)throw new InvalidOperationException("请先检测环境。");
                 if(!await EnsureElevation())return;
                 var settings=App.ReadSettings();string oldDistro=App.Text(settings,"distribution");
@@ -60,15 +63,18 @@ namespace ExperimentManagerDesktop {
                     settings["distribution"]=checkedConfig.Distribution;App.SaveSettings(settings);
                     WorkerBoot.Request("available");
                 } finally {WorkerBoot.ResumeAfterUpdate();}
-                status.Text="开机任务已登记，后台正在启动。需重启并保持未登录，从另一设备验收 GPU 任务。";
+                UiTheme.Show(status,"开机任务已登记，后台正在启动。需重启并保持未登录，从另一设备验收 GPU 任务。",UiRole.StatusOk);
             });
-            var disable=new Button {Text="关闭自启动",AutoSize=true};disable.Visible=saved.Enabled;actions.Controls.Add(disable);disable.Click+=async(s,e)=>await Execute(async()=>{
+            var disable=UiTheme.NewButton("关闭自启动",UiRole.Danger);disable.Visible=saved.Enabled;actions.Controls.Add(disable);disable.Click+=async(s,e)=>await Execute(async()=>{
                 if(!await EnsureElevation())return;
-                WorkerBoot.DisableAutostart();status.Text="已关闭下次开机启动；当前运行和节点数据保留。";
+                WorkerBoot.DisableAutostart();UiTheme.Show(status,"已关闭下次开机启动；当前运行和节点数据保留。",UiRole.StatusOk);
             });
-            var help=new Button {Text="帮助",AutoSize=true};actions.Controls.Add(help);help.Click+=(s,e)=>App.OpenFile(System.IO.Path.Combine(App.Package,"docs","UNATTENDED-WORKER.zh-CN.md"));
-            layout.Controls.Add(status);status.Text=saved.Enabled?"已配置无人值守模式；可重新检测、更新账户密码或关闭自启动。":"尚未登记任务。环境检测通过后才能开启。";FormClosed+=(s,e)=>password.Clear();
-            FormClosing+=(s,e)=>{if(working){e.Cancel=true;status.Text="正在完成当前操作，请稍候。";}};
+            var help=UiTheme.NewButton("帮助",UiRole.Ghost);actions.Controls.Add(help);help.Click+=(s,e)=>App.OpenFile(System.IO.Path.Combine(App.Package,"docs","UNATTENDED-WORKER.zh-CN.md"));
+            busyBar.Visible=false;busyBar.Marquee=true;layout.Controls.Add(busyBar);
+            layout.Controls.Add(status);UiTheme.ShowProgress(status,saved.Enabled?"已配置无人值守模式；可重新检测、更新账户密码或关闭自启动。":"尚未登记任务。环境检测通过后才能开启。");
+            FormClosed+=(s,e)=>password.Clear();
+            FormClosing+=(s,e)=>{if(working){e.Cancel=true;UiTheme.ShowProgress(status,"正在完成当前操作，请稍候。");}};
+            UiTheme.Apply(this);UiTheme.Watch(this);
         }
         async Task<bool> EnsureElevation() {
             if(new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))return true;
@@ -76,7 +82,27 @@ namespace ExperimentManagerDesktop {
             using(var elevated=Process.Start(new ProcessStartInfo(System.IO.Path.Combine(App.Package,App.Executable),App.Arguments("--boot-settings","--owner-sid",WindowsIdentity.GetCurrent().User.Value)){UseShellExecute=true,Verb="runas"}))await Task.Run(()=>elevated.WaitForExit());
             working=false;Close();return false;
         }
-        static void Add(Control parent,string text,Control input){parent.Controls.Add(new Label {Text=text,AutoSize=true,Margin=new Padding(0,9,0,3)});parent.Controls.Add(input);}
-        async Task Execute(Func<Task> action){if(working)return;working=true;Controls[0].Enabled=false;try{await action();}catch(Exception ex){status.Text=ex.Message;password.Clear();}finally{working=false;if(!IsDisposed){Controls[0].Enabled=true;enable.Enabled=checkedConfig!=null;}}}
+        static void Add(Control parent,string text,Control input){
+            var label=UiTheme.NewText(text,0,UiRole.Muted);label.Margin=UiTheme.Pad(0,UiTheme.Space2,0,UiTheme.Space1);
+            parent.Controls.Add(label);parent.Controls.Add(input);
+        }
+        async Task Execute(Func<Task> action){
+            if(working)return;working=true;SetWorking(true);UseWaitCursor=true;busyBar.Visible=true;
+            try{await action();}catch(Exception ex){UiTheme.ShowError(status,ex.Message);password.Clear();}
+            finally{working=false;if(!IsDisposed){SetWorking(false);UseWaitCursor=false;busyBar.Visible=false;enable.Enabled=checkedConfig!=null;}}
+        }
+        // Controls[0] stays the layout panel. Only its interactive children are
+        // suspended, so the status line and the progress track keep updating.
+        readonly List<KeyValuePair<Control,bool>> restore=new List<KeyValuePair<Control,bool>>();
+        void SetWorking(bool value){
+            var host=Controls[0];
+            if(value) {
+                restore.Clear();
+                foreach(Control control in host.Controls) if(control!=status&&control!=busyBar) { restore.Add(new KeyValuePair<Control,bool>(control,control.Enabled)); control.Enabled=false; }
+            } else {
+                foreach(var pair in restore) if(!pair.Key.IsDisposed) pair.Key.Enabled=pair.Value;
+                restore.Clear();
+            }
+        }
     }
 }

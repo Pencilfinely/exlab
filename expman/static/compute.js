@@ -157,7 +157,8 @@
   function renderNode(box,worker,ctx){
     const {node}=ctx,snap=worker.snapshot||{},supported=(snap.capabilities||[]).includes('dynamic-compute-v1'),availability=snap.availability;
     const state=nodeState(worker);
-    if(availability)box.append(node('p',`${state.label}${availability.until?' · 截止 '+new Date(availability.until*1000).toLocaleString():''}`,'resource-sync'),node('p',state.detail,'muted'));
+    if(availability&&availability.until)box.append(node('p','当前安排 · 截止 '+new Date(availability.until*1000).toLocaleString('zh-CN'),'node-detail'));
+    if(state.detail)box.append(node('p',state.detail,'node-detail'));
     const actions=node('div',undefined,'actions compute-node-actions'),pause=node('button','暂停 / 停止…'),resume=node('button',snap.runtime_host==='windows'?'启用资源并接单':'恢复接单','subtle');
     pause.dataset.control='true';resume.dataset.control='true';
     pause.onclick=()=>pauseEditor(worker,ctx);resume.onclick=()=>pauseEditor(worker,ctx,'available');actions.append(pause,resume);
@@ -166,7 +167,7 @@
     }
     box.append(actions);
     for(const note of restrictions(worker))box.append(node('p',note,'compute-constraint'));
-    const button=node('button','节点长期设置','subtle compute-settings');button.disabled=!supported;button.onclick=()=>policyEditor(worker,ctx,false);box.append(button);
+    const button=node('button','节点长期设置','subtle compute-settings');button.disabled=!supported;button.onclick=()=>policyEditor(worker,ctx,false);actions.append(button);
     const delivery=snap.execution_delivery;
     if(delivery && worker.online!==false){
       if(delivery.pending_checkpoints>0)box.append(node('p',`续训检查点待传 ${delivery.pending_checkpoints}`,'muted'));

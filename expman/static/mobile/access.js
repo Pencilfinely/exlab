@@ -7,7 +7,7 @@
   async function api(path,body){
     const response=await fetch('/api/'+path,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',redirect:'error'});
     const reply=await response.json();
-    if(!response.ok){if(response.status===401){$('admin-login').hidden=false;$('access-workspace').hidden=true;hideIssued();}throw new Error(reply.error||'请求失败');}return reply;
+    if(!response.ok){if(response.status===401){$('admin-login').hidden=false;$('access-workspace').hidden=true;hideIssued();}throw new Error(reply.error||'请求失败：主控未返回原因');}return reply;
   }
   function mobileAddress(){
     const url=new URL($('address').value);

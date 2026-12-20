@@ -15,12 +15,48 @@ if(globalThis.ExLabCompute)ExLabCompute.mount({node,$,api,notify,refresh});
 globalThis.ExLabAutonomousUI=globalThis.ExLabAutonomy?.mount({node,api,host:$('ai-settings-form')?.parentElement,after:$('ai-settings-form')?.parentElement});
 function node(tag, text, cls) { const e=document.createElement(tag); if(text!==undefined)e.textContent=String(text); if(cls)e.className=cls;return e; }
 let noticeTimer;
-function notify(message) {
+function notifyKind(message){
+  if(/失败|错误|无法|异常|拒绝|超时|未确认|不能|不允许/.test(message))return 'error';
+  if(/已保存|已复制|成功|已发送|已提交|已记录|已更新|已启动|已暂停|已恢复|已切换|已导入|已导出|已清理|已撤销|已改为|已解除|已下载/.test(message))return 'success';
+  return 'info';
+}
+function notify(message, kind) {
   clearTimeout(noticeTimer);
   const notice=$('notice');
   notice.textContent=message;
+  notice.className=message?'is-'+(kind||notifyKind(message)):'';
   notice.hidden=!message;
   if(message)noticeTimer=setTimeout(()=>notify(''),6000);
+}
+// One dialog for confirmations and single-field prompts; falls back to the native dialogs when <dialog> is unavailable.
+function askDialog(options){
+  const dialog=$('confirm-dialog');
+  if(!dialog||typeof dialog.showModal!=='function'){
+    if(options.input!==undefined)return Promise.resolve(globalThis.prompt?globalThis.prompt(options.message,options.input):null);
+    return Promise.resolve(globalThis.confirm?globalThis.confirm(options.message):false);
+  }
+  const label=$('confirm-input-label'),input=$('confirm-input'),accept=$('confirm-accept');
+  $('confirm-title').textContent=options.title||'确认操作';
+  $('confirm-message').textContent=options.message||'';
+  label.hidden=options.input===undefined;
+  if(options.input!==undefined){$('confirm-input-text').textContent=options.label||'名称';input.value=options.input;input.maxLength=options.maxLength||200;}
+  accept.textContent=options.confirmLabel||'确认';accept.className=options.danger?'danger':'';
+  $('confirm-cancel').textContent=options.cancelLabel||'取消';
+  return new Promise(resolve=>{
+    const onClose=()=>{dialog.removeEventListener('close',onClose);const ok=dialog.returnValue==='confirm';resolve(options.input!==undefined?(ok?input.value:null):ok);};
+    dialog.addEventListener('close',onClose);
+    $('confirm-cancel').onclick=()=>{dialog.returnValue='cancel';dialog.close();};
+    dialog.returnValue='';
+    dialog.showModal();
+    if(options.input!==undefined){input.focus();input.select();}else accept.focus();
+  });
+}
+// Keeps a button from being pressed twice and shows a spinner while the action runs.
+async function withBusy(button, task){
+  if(!button||button.dataset.busy==='true')return;
+  button.dataset.busy='true';button.setAttribute('aria-busy','true');
+  try{return await task();}
+  finally{delete button.dataset.busy;button.removeAttribute('aria-busy');}
 }
 async function writeClipboardText(text) {
   if(navigator.clipboard?.writeText){
@@ -92,6 +128,7 @@ function showView(view){
   document.querySelectorAll('[data-page]').forEach(section=>section.hidden=section.dataset.page!==view);
   document.querySelectorAll('[data-view]').forEach(button=>{button.classList.toggle('active',button.dataset.view===view);if(button.dataset.view===view)button.setAttribute('aria-current','page');else button.removeAttribute('aria-current');});
   $('page-title').textContent=viewLabels[view][0];$('page-description').textContent=viewLabels[view][1];
+  document.title=viewLabels[view][0]+' · ExLab Center';
   history.replaceState(null,'',location.pathname+location.search+'#'+view);
   if(view==='projects'&&token)void loadImportHistory();
   if(view==='matrices'&&token)void loadMatrices();
@@ -111,7 +148,10 @@ function setSidebarCollapsed(collapsed,persist=true){
 }
 $('sidebar-toggle').onclick=()=>setSidebarCollapsed(!sidebarCollapsed);
 setSidebarCollapsed(sidebarCollapsed,false);
-document.querySelectorAll('[data-go]').forEach(button=>button.onclick=()=>showView(button.dataset.go));
+document.querySelectorAll('[data-go]').forEach(button=>{
+  button.onclick=()=>showView(button.dataset.go);
+  if(button.tagName!=='BUTTON')button.onkeydown=event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();showView(button.dataset.go);}};
+});
 document.querySelector('.brand').onclick=event=>{event.preventDefault();showView('overview');};
 $('settings-address').textContent=location.origin;
 async function loadDesktopSettings(){
@@ -201,29 +241,35 @@ $('task-file').onchange=async event=>{
     notify(`已导入 ${file.name}，参数组合设为单次运行。核对后点击“提交到队列”启动。`);
   }catch(error){notify('导入失败：'+error.message);}finally{event.target.value='';}
 };
-$('login-form').onsubmit=async event=>{event.preventDefault();token=$('token').value.trim();sessionStorage.setItem('expman_token',token);await refresh();};
-$('logout').onclick=()=>{sessionStorage.removeItem('expman_token');token='';$('login').hidden=false;$('workspace').hidden=true;$('sidebar').hidden=true;document.body.classList.remove('authenticated');$('connection').textContent='未连接';};
+$('login-form').onsubmit=async event=>{event.preventDefault();const button=event.target.querySelector('button');await withBusy(button,async()=>{token=$('token').value.trim();sessionStorage.setItem('expman_token',token);await refresh();});};
+$('logout').onclick=()=>{sessionStorage.removeItem('expman_token');token='';$('login').hidden=false;$('workspace').hidden=true;$('sidebar').hidden=true;document.body.classList.remove('authenticated');setConnection('offline','未连接','');};
 $('add-worker').onclick=async()=>{
-  $('pair-form').hidden=false;
+  $('pair-form').hidden=false;$('pair-name').focus();
   try{const info=await api('/api/setup-info');$('pair-addresses').replaceChildren(...info.addresses.map(url=>{const option=node('option');option.value=url;return option;}));if(!$('pair-url').value)$('pair-url').value=info.addresses[0]||location.origin;}
-  catch(error){notify('请确认主控端版本支持配对 / Check controller version: '+error.message);}
+  catch(error){notify('读取配对信息失败：'+error.message);}
 };
 $('pair-close').onclick=()=>{$('pair-form').hidden=true;};
 $('pair-form').onsubmit=async event=>{
   event.preventDefault();
-  try{
-    const pairing=await api('/api/enroll',{node_id:$('pair-name').value.trim(),hub_url:$('pair-url').value.trim()});
-    const url=URL.createObjectURL(new Blob([JSON.stringify(pairing,null,2)+'\n'],{type:'application/json'}));
-    const link=node('a');link.href=url;link.download=pairing.node_id+'.pairing.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
-    notify('配对文件已下载。放到算力端解压目录，再启动算力端。/ Put the pairing file beside Start-Worker and launch it.');
-    $('pair-form').hidden=true;await refresh();
-  }catch(error){notify('配对失败 / Pairing failed: '+error.message);}
+  await withBusy($('pair-copy'),async()=>{
+    try{
+      const pairing=await api('/api/enroll',{node_id:$('pair-name').value.trim(),hub_url:$('pair-url').value.trim()});
+      const url=URL.createObjectURL(new Blob([JSON.stringify(pairing,null,2)+'\n'],{type:'application/json'}));
+      const link=node('a');link.href=url;link.download=pairing.node_id+'.pairing.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+      notify('配对文件已下载。把它放到算力端的解压目录，再启动算力端。');
+      $('pair-form').hidden=true;await refresh();
+    }catch(error){notify('配对失败：'+error.message);}
+  });
 };
 let refreshPending=null;
+function setConnection(kind,text,detail){
+  const badge=$('connection');badge.className=kind==='online'?'is-online':kind==='error'?'is-error':'';badge.textContent=text;
+  $('connection-detail').textContent=detail||'';
+}
 function refresh(){
   if(!token)return Promise.resolve();
   if(refreshPending)return refreshPending;
-  refreshPending=(async()=>{try{state=await api('/api/state');setTimingClock(state.time);$('login').hidden=true;$('workspace').hidden=false;$('sidebar').hidden=false;document.body.classList.add('authenticated');$('connection').textContent='● 管理中心在线';refreshTagControls();render();if(localImportAvailable===null)void loadImportHistory();if(selected&&currentView==='experiments')await detail(selected,false);}catch(error){$('connection').textContent='○ 无法连接';notify('连接失败，请检查主控、网络或令牌。 '+error.message.slice(0,150));}})().finally(()=>{refreshPending=null;});
+  refreshPending=(async()=>{try{state=await api('/api/state');setTimingClock(state.time);$('login').hidden=true;$('workspace').hidden=false;$('sidebar').hidden=false;document.body.classList.add('authenticated');setConnection('online','管理中心在线',state.time?'同步于 '+new Date(state.time*1000).toLocaleTimeString('zh-CN',{hour12:false}):'');refreshTagControls();render();if(localImportAvailable===null)void loadImportHistory();if(selected&&currentView==='experiments')await detail(selected,false);}catch(error){setConnection('error','无法连接',state.time?'显示 '+new Date(state.time*1000).toLocaleTimeString('zh-CN',{hour12:false})+' 的数据 · 自动重试中':'自动重试中');notify('连接失败，请检查主控、网络或令牌。 '+error.message.slice(0,150));}})().finally(()=>{refreshPending=null;});
   return refreshPending;
 }
 function openNodeResources(id){
@@ -283,29 +329,31 @@ async function saveNodeResources(){
 $('node-resource-form').onsubmit=event=>{event.preventDefault();void saveNodeResources();};
 $('node-resource-close').onclick=()=>{$('node-resource-form').hidden=true;nodeResourceEditor=null;};
 $('node-resource-reload').onclick=()=>nodeResourceEditor&&openNodeResources(nodeResourceEditor.id);
-function render(){if(globalThis.ExLabAutonomousUI)globalThis.ExLabAutonomousUI.render();const jobs=state.jobs||[],nodes=state.nodes||[];const online=n=>n.online??(Date.now()/1000-n.last_seen<45);$('count-queue').textContent=jobs.filter(j=>['queued','assigned','preparing','ready'].includes(j.state)).length;$('count-running').textContent=jobs.filter(j=>['starting','running'].includes(j.state)).length;$('count-done').textContent=jobs.filter(j=>j.state==='succeeded').length;$('count-nodes').textContent=nodes.filter(online).length;
-  if(currentView==='compute'){$('nodes').replaceChildren();for(const n of nodes){const snap=n.snapshot||{},box=node('div',undefined,'node'),heading=node('div',undefined,'node-name');heading.append(node('span',n.display_name||n.id),node('span',online(n)?'在线':'离线','badge'));box.append(heading,node('p',globalThis.ExLabCompute?ExLabCompute.nodeState(n).label:n.mode==='drain'?'已暂停接单':online(n)?'可以接单':'等待连接'));
-    const rename=node('button','改名','text-button');rename.onclick=async()=>{const name=prompt('算力端显示名称',n.display_name||n.id);if(!name?.trim())return;try{await api('/api/node-rename',{node_id:n.id,name:name.trim()});await refresh();}catch(error){notify(error.message);}};box.append(rename);
-    if(!(snap.gpus||[]).length)box.append(node('p',snap.allow_demo?'CPU 演示节点':'GPU 尚未就绪或未授权'));
-    if(online(n)&&Number.isFinite(snap.ram_admission_mb)&&Number.isFinite(snap.free_ram_mb))box.append(node('p',`系统内存 · 新任务可申请 ${snap.ram_admission_mb} MiB · 当前空闲 ${snap.free_ram_mb} MiB`,'muted'));
-    for(const g of snap.gpus||[]){const gpu=node('div',`${g.name} · 空闲 ${Number.isFinite(g.free_mb)?(g.free_mb/1024).toFixed(1):'?'} / ${(g.total_mb/1024).toFixed(1)} GiB`,'gpu'),bar=node('div',undefined,'bar'),fill=node('i');fill.style.width=Math.max(0,Math.min(100,100*(1-g.free_mb/g.total_mb)))+'%';bar.append(fill);gpu.append(bar);box.append(gpu);}
-    if(online(n)&&!snap.delivery&&snap.pending_uploads>0)box.append(node('p',`待回传文件：${snap.pending_uploads}`));
+function render(){if(globalThis.ExLabAutonomousUI)globalThis.ExLabAutonomousUI.render();const jobs=state.jobs||[],nodes=state.nodes||[];const online=n=>n.online??(Date.now()/1000-n.last_seen<45);setCount('count-queue',jobs.filter(j=>['queued','assigned','preparing','ready'].includes(j.state)).length);setCount('count-running',jobs.filter(j=>['starting','running'].includes(j.state)).length);setCount('count-done',jobs.filter(j=>j.state==='succeeded').length);setCount('count-nodes',nodes.filter(online).length);
+  if(currentView==='compute'){$('nodes').replaceChildren();for(const n of nodes){const snap=n.snapshot||{},box=node('div',undefined,'node'),heading=node('div',undefined,'node-name'),tools=node('div',undefined,'actions node-tools');heading.append(node('span',n.display_name||n.id),node('span',online(n)?'在线':'离线','badge '+(online(n)?'online':'offline')));box.append(heading,node('p',globalThis.ExLabCompute?ExLabCompute.nodeState(n).label:n.mode==='drain'?'已暂停接单':online(n)?'可以接单':'等待连接','node-state'));
+    const rename=node('button','改名','text-button');rename.onclick=async()=>{const name=await askDialog({title:'修改算力机名称',message:'名称只影响显示，不改变节点标识。',label:'显示名称',input:n.display_name||n.id,confirmLabel:'保存'});if(!name?.trim())return;try{await api('/api/node-rename',{node_id:n.id,name:name.trim()});await refresh();}catch(error){notify('改名失败：'+error.message);}};
+    if(!(snap.gpus||[]).length)box.append(node('p',snap.allow_demo?'CPU 演示节点':'GPU 尚未就绪或未授权','node-detail'));
+    if(online(n)&&Number.isFinite(snap.ram_admission_mb)&&Number.isFinite(snap.free_ram_mb))box.append(node('p',`系统内存 · 新任务可申请 ${snap.ram_admission_mb} MiB · 当前空闲 ${snap.free_ram_mb} MiB`,'node-detail'));
+    for(const g of snap.gpus||[]){const total=Number(g.total_mb)||0,free=Number.isFinite(g.free_mb)?Math.max(0,g.free_mb):null,used=free===null?null:Math.max(0,total-free),pct=used===null||!total?0:Math.round(100*used/total);const gpu=node('div',undefined,'gpu'),head=node('div',undefined,'gpu-head');head.append(node('span',g.name),node('span',free===null?`${(total/1024).toFixed(1)} GiB`:`已用 ${(used/1024).toFixed(1)} / ${(total/1024).toFixed(1)} GiB · ${pct}%`));const bar=node('div',undefined,'bar'+(pct>=90?' is-danger':pct>=75?' is-warning':'')),fill=node('i');fill.style.width=pct+'%';bar.append(fill);gpu.append(head,bar);box.append(gpu);}
+    if(online(n)&&!snap.delivery&&snap.pending_uploads>0)box.append(node('p',`待回传文件：${snap.pending_uploads}`,'node-detail'));
     if(globalThis.ExLabDelivery){
       if(online(n)){
-        for(const text of ExLabDelivery.nodeSummary(snap.delivery))box.append(node('p',text,'muted'));
+        for(const text of ExLabDelivery.nodeSummary(snap.delivery))box.append(node('p',text,'node-detail'));
       }
-      const delivery=snap.delivery||{};box.append(node('p',`Agent ${snap.agent_version||delivery.agent_version||'未知'} · Hub ${delivery.hub_version||state.version||'未知'}`,'muted'));
+      const delivery=snap.delivery||{};box.append(node('p',`Agent ${snap.agent_version||delivery.agent_version||'未知'} · Hub ${delivery.hub_version||state.version||'未知'}`,'node-detail'));
     }
-    box.append(node('p',`节点并发上限 ${snap.policy?.max_running??'—'} · `+(snap.gpus||[]).map(g=>`${g.name}：每卡 ${g.max_jobs??1} 个任务`).join('；'),'muted'));
-    const resourceButton=node('button','资源设置','subtle');resourceButton.onclick=()=>openNodeResources(n.id);box.append(resourceButton);
+    box.append(node('p',`节点并发上限 ${snap.policy?.max_running??'—'} · `+(snap.gpus||[]).map(g=>`${g.name}：每卡 ${g.max_jobs??1} 个任务`).join('；'),'node-detail'));
+    const resourceButton=node('button','资源设置','subtle');resourceButton.onclick=()=>openNodeResources(n.id);tools.append(resourceButton);
     if(globalThis.ExLabCompute)ExLabCompute.renderNode(box,n,{node,api,refresh,notify});
-    renderNodeTemplates(box,n);$('nodes').append(box);}
-  if(!nodes.length)$('nodes').append(node('p','尚无节点。点击“添加算力机”，再启动算力端。','muted'));
+    renderNodeTemplates(box,n,tools);tools.append(rename);box.append(tools);$('nodes').append(box);}
+  if(!nodes.length)$('nodes').append(node('p','尚无节点。点击“添加算力机”，再启动算力端。','empty-state'));
   updateNodeResourceStatus();}
   if(currentView==='projects')renderProjects();
   if(currentView==='experiments')renderJobs();
   if(currentView==='overview')renderOverview();
 }
+// Counters bump once when the number changes so a refresh is noticeable without being noisy.
+function setCount(id,value){const el=$(id),text=String(value);if(el.textContent===text)return;el.textContent=text;if(typeof el.animate==='function')el.animate([{transform:'scale(1.14)'},{transform:'scale(1)'}],{duration:320,easing:'cubic-bezier(.34,1.56,.64,1)'});}
 function renderJobs(){
   const scrollTop=$('jobs-scroll').scrollTop,jobs=filteredJobs();$('jobs').replaceChildren();$('empty').hidden=jobs.length>0;
   $('empty').textContent=(state.jobs||[]).length?'没有匹配的实验，请调整关键词、状态或标签筛选。':'还没有实验。先到“算法项目”导入项目并分发，再选择配置创建实验。';
@@ -342,21 +390,28 @@ function drawChart(){
   const targetWidth=Math.round(width*ratio),targetHeight=Math.round(height*ratio);
   if(canvas.width!==targetWidth||canvas.height!==targetHeight){canvas.width=targetWidth;canvas.height=targetHeight;}
   ctx.setTransform(ratio,0,0,ratio,0,0);ctx.clearRect(0,0,width,height);
-  ctx.font='12px "Segoe UI", "Microsoft YaHei", sans-serif';ctx.fillStyle='#71827d';
+  const palette=chartPalette();
+  ctx.font='12px "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif';ctx.fillStyle=palette.text;
   const key=$('metric-select').value,points=metricData.filter(m=>Number.isFinite(m[key])&&Number.isFinite(m.step));
   if(!points.length){ctx.textAlign='center';ctx.fillText('等待节点回传指标',width/2,height/2);$('chart-summary').textContent='尚无可绘制的数值指标';return;}
   const values=points.map(p=>p[key]),min=Math.min(...values),max=Math.max(...values),padding=(max-min)*0.08||Math.max(Math.abs(max)*0.05,0.01),low=min-padding,high=max+padding;
   const first=points[0].step,last=points.at(-1).step,left=72,right=22,top=22,bottom=38,plotWidth=Math.max(1,width-left-right),plotHeight=height-top-bottom;
   const px=p=>left+(last===first?0.5:(p.step-first)/(last-first))*plotWidth,py=p=>top+(high-p[key])/(high-low)*plotHeight;
   ctx.lineWidth=1;ctx.textAlign='right';ctx.textBaseline='middle';
-  for(let i=0;i<=4;i++){const y=top+i*plotHeight/4,value=high-i*(high-low)/4;ctx.strokeStyle='#e7eeea';ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(width-right,y);ctx.stroke();ctx.fillStyle='#71827d';ctx.fillText(Number(value.toPrecision(4)).toString(),left-12,y);}
-  const gradient=ctx.createLinearGradient(0,top,0,height-bottom);gradient.addColorStop(0,'#5f9d812e');gradient.addColorStop(1,'#5f9d8104');ctx.beginPath();ctx.moveTo(px(points[0]),height-bottom);for(const p of points)ctx.lineTo(px(p),py(p));ctx.lineTo(px(points.at(-1)),height-bottom);ctx.closePath();ctx.fillStyle=gradient;ctx.fill();
-  ctx.strokeStyle='#246657';ctx.lineWidth=2;ctx.lineJoin='round';ctx.lineCap='round';ctx.beginPath();points.forEach((p,i)=>i?ctx.lineTo(px(p),py(p)):ctx.moveTo(px(p),py(p)));ctx.stroke();
-  for(const p of points.length<35?points:[points.at(-1)]){ctx.beginPath();ctx.arc(px(p),py(p),3,0,Math.PI*2);ctx.fillStyle='#246657';ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.stroke();}
-  ctx.fillStyle='#71827d';ctx.textAlign='left';ctx.fillText('step '+first,left,height-15);if(last!==first){ctx.textAlign='right';ctx.fillText(String(last),width-right,height-15);}
+  for(let i=0;i<=4;i++){const y=top+i*plotHeight/4,value=high-i*(high-low)/4;ctx.strokeStyle=palette.grid;ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(width-right,y);ctx.stroke();ctx.fillStyle=palette.text;ctx.fillText(Number(value.toPrecision(4)).toString(),left-12,y);}
+  ctx.beginPath();ctx.moveTo(px(points[0]),height-bottom);for(const p of points)ctx.lineTo(px(p),py(p));ctx.lineTo(px(points.at(-1)),height-bottom);ctx.closePath();ctx.globalAlpha=0.14;ctx.fillStyle=palette.line;ctx.fill();ctx.globalAlpha=1;
+  ctx.strokeStyle=palette.line;ctx.lineWidth=2;ctx.lineJoin='round';ctx.lineCap='round';ctx.beginPath();points.forEach((p,i)=>i?ctx.lineTo(px(p),py(p)):ctx.moveTo(px(p),py(p)));ctx.stroke();
+  for(const p of points.length<35?points:[points.at(-1)]){ctx.beginPath();ctx.arc(px(p),py(p),3,0,Math.PI*2);ctx.fillStyle=palette.line;ctx.fill();ctx.strokeStyle=palette.point;ctx.lineWidth=1.5;ctx.stroke();}
+  ctx.fillStyle=palette.text;ctx.textAlign='left';ctx.fillText('step '+first,left,height-15);if(last!==first){ctx.textAlign='right';ctx.fillText(String(last),width-right,height-15);}
   $('chart-summary').textContent=`${key} · ${points.length} 个记录点 · 最新 ${Number(points.at(-1)[key].toPrecision(6))} · 范围 ${Number(min.toPrecision(4))}–${Number(max.toPrecision(4))}`;
 }
+function chartPalette(){
+  try{const style=getComputedStyle(document.documentElement),read=name=>style.getPropertyValue(name).trim();
+    return {text:read('--text-3')||'#7f8f9c',grid:read('--border')||'#e1e7ed',line:read('--brand')||'#16756a',point:read('--surface')||'#ffffff'};}
+  catch(error){return {text:'#7f8f9c',grid:'#e1e7ed',line:'#16756a',point:'#ffffff'};}
+}
 if(typeof ResizeObserver!=='undefined')new ResizeObserver(()=>requestAnimationFrame(drawChart)).observe($('chart'));
+window.addEventListener('exlab-theme',()=>requestAnimationFrame(drawChart));
 window.addEventListener('resize',()=>requestAnimationFrame(drawChart));
 $('metric-select').onchange=drawChart;$('close-detail').onclick=()=>{selected=null;$('detail').hidden=true;};
 
@@ -522,7 +577,7 @@ function editField(labelText,value,onChange,options={}){
 }
 function smallButton(text,action,danger=false){const button=node('button',text,'subtle'+(danger?' danger-text':''));button.type='button';button.onclick=action;return button;}
 async function deleteProject(project,button){
-  if(!confirm(`删除“${project.name}”？\n\n项目将从管理界面移除，并清理本机及已部署算力机上的导入副本、该项目容器和缓存，释放磁盘空间。\n导入前的原始文件、实验历史与结果保留。离线机器会在重新连接后清理。正在运行的关联实验需要先停止。`))return;
+  if(!await askDialog({title:`删除“${project.name}”`,message:'项目将从管理界面移除，并清理本机及已部署算力机上的导入副本、该项目容器和缓存，释放磁盘空间。\n\n导入前的原始文件、实验历史与结果保留。离线机器会在重新连接后清理。正在运行的关联实验需要先停止。',confirmLabel:'删除项目',danger:true}))return;
   button.disabled=true;
   try{const result=await api('/api/projects/delete',{digest:project.digest});notify(result.cleanup_pending?'项目已移除。部署副本正在清理，可在下方“部署清理进度”查看。':'项目已移除，部署副本已清理。');$('project-run-form').hidden=true;await refresh();$('project-cleanups').open=true;}
   catch(error){notify('删除失败：'+error.message);}finally{button.disabled=false;}
@@ -670,7 +725,7 @@ function renderMatrices(){
     const scrollTop=$('matrices-scroll').scrollTop,records=filteredMatrices();$('matrix-list').replaceChildren();
     for(const matrix of pageRecords(records,'matrices')){const row=node('div',undefined,'matrix-card'),heading=node('div',undefined,'section-title'),label=node('div');label.append(node('h3',matrix.name),node('p',`${matrix.count} 个组合 · 已提交 ${matrix.job_count} 次实验 · 修订 ${matrix.revision}`,'muted'),node('p','创建于 '+formatTimestamp(matrix.created),'record-time'));heading.append(label);row.append(heading,recordTagButtons('matrix',matrix));
       if(matrix.description)row.append(node('p',matrix.description,'muted'));const badges=node('div',undefined,'actions');for(const [status,count] of Object.entries(matrix.states||{}))badges.append(node('span',`${names[status]||status} ${count}`,'badge '+status));row.append(badges);
-      const actions=node('div',undefined,'actions');actions.append(smallButton('编辑',async()=>{try{openMatrix(await api('/api/matrices/item?id='+encodeURIComponent(matrix.id)));}catch(error){notify(error.message);}}),smallButton('一键启动',event=>void startMatrix(matrix,event.currentTarget)),smallButton('查看结果',()=>void showMatrixResults(matrix.id)),smallButton('导出 Markdown',()=>download('/api/matrices/report.md?id='+encodeURIComponent(matrix.id),matrix.name+'.md')),smallButton('删除矩阵',async()=>{if(!confirm(`删除矩阵“${matrix.name}”？历史实验与结果会保留。`))return;try{await api('/api/matrices/delete',{id:matrix.id});if(matrixDraft?.id===matrix.id){matrixDraft=null;$('matrix-form').hidden=true;}if(matrixResultId===matrix.id)$('matrix-result').hidden=true;await loadMatrices();}catch(error){notify('删除失败：'+error.message);}},true));row.append(actions);$('matrix-list').append(row);
+      const actions=node('div',undefined,'actions');actions.append(smallButton('编辑',async()=>{try{openMatrix(await api('/api/matrices/item?id='+encodeURIComponent(matrix.id)));}catch(error){notify(error.message);}}),smallButton('一键启动',event=>void startMatrix(matrix,event.currentTarget)),smallButton('查看结果',()=>void showMatrixResults(matrix.id)),smallButton('导出 Markdown',()=>download('/api/matrices/report.md?id='+encodeURIComponent(matrix.id),matrix.name+'.md')),smallButton('删除矩阵',async()=>{if(!await askDialog({title:`删除矩阵“${matrix.name}”`,message:'历史实验与结果会保留。',confirmLabel:'删除矩阵',danger:true}))return;try{await api('/api/matrices/delete',{id:matrix.id});if(matrixDraft?.id===matrix.id){matrixDraft=null;$('matrix-form').hidden=true;}if(matrixResultId===matrix.id)$('matrix-result').hidden=true;await loadMatrices();}catch(error){notify('删除失败：'+error.message);}},true));row.append(actions);$('matrix-list').append(row);
     }
     if(!records.length)$('matrix-list').append(node('p',matrixRecords.length?'没有匹配的矩阵，请调整关键词或标签筛选。':'尚无实验矩阵。导入并部署算法后，新建一个矩阵，添加数据集和参数即可批量运行。','empty-state'));
     $('matrices-scroll').scrollTop=scrollTop;
@@ -783,3 +838,17 @@ initializeRecordTools();initializeNodeTemplateTools();initializeProjectTools();s
 function refreshVisiblePage(){if(document.hidden)return;void refresh();if(token&&currentView==='matrices'){void loadMatrices();if(matrixResultId&&!$('matrix-result').hidden)void showMatrixResults(matrixResultId,false);}}
 setInterval(refreshVisiblePage,5000);setInterval(()=>{if(!document.hidden)updateTimers();},1000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshVisiblePage();});
+// Keyboard shortcuts: 1-6 switch views, / focuses the visible search box, ? opens the cheat sheet.
+function handleShortcut(event){
+  if(event.defaultPrevented||event.ctrlKey||event.metaKey||event.altKey||!token)return;
+  const target=event.target,tag=target&&target.tagName;
+  if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'||(target&&target.isContentEditable))return;
+  if(document.querySelector('dialog[open]'))return;
+  const views=['overview','experiments','matrices','compute','projects','settings'];
+  if(event.key>='1'&&event.key<='6'){showView(views[Number(event.key)-1]);return;}
+  if(event.key==='/'){const box=document.querySelector('.page-view:not([hidden]) input[type="search"]');if(box){event.preventDefault();box.focus();box.select();}return;}
+  if(event.key==='?'){const dialog=$('shortcuts-dialog');if(dialog&&typeof dialog.showModal==='function'){event.preventDefault();dialog.showModal();}}
+}
+document.addEventListener('keydown',handleShortcut);
+if($('shortcuts-open'))$('shortcuts-open').onclick=()=>{const dialog=$('shortcuts-dialog');if(dialog&&typeof dialog.showModal==='function')dialog.showModal();};
+if($('shortcuts-close'))$('shortcuts-close').onclick=()=>$('shortcuts-dialog').close();

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- ExLab design tokens, dark set; same names as values/colors.xml. -->
+    <color name="brand_primary">#4cc0ae</color>
+    <color name="brand_active">#8adacd</color>
+    <color name="brand_soft">#102e2b</color>
+    <color name="brand_on">#04211d</color>
+    <color name="bg">#0b1116</color>
+    <color name="surface">#121a21</color>
+    <color name="surface_2">#17212a</color>
+    <color name="surface_3">#1e2a34</color>
+    <color name="border">#25323d</color>
+    <color name="border_strong">#354552</color>
+    <color name="divider">#1f2b35</color>
+    <color name="text">#e9eff4</color>
+    <color name="text_2">#b6c3ce</color>
+    <color name="text_3">#8899a6</color>
+    <color name="danger">#f28b82</color>
+    <color name="focus_ring">#4cc0ae</color>
+</resources>

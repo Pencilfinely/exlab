@@ -1,6 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 require('../expman/static/mobile/model.js');
+require('../expman/static/timing.js');
 const script=fs.readFileSync(require.resolve('../expman/static/mobile/mobile.js'),'utf8');
 const credential='m'.repeat(43), key='expman_mobile_token';
 const state={jobs:[],nodes:[],time:1000,version:'0.5.2',session:{name:'Test phone',permission:'monitor',expires:0}};
@@ -12,7 +13,7 @@ function page(local=storage(),session=storage(),replies=[state],hash=''){
   for(const id of ['reconnect','workspace','detail','tabs','confirm'])node(id).hidden=true;
   node('filter').value='all';
   let sequence=0,reloaded=false,replaced='';
-  const context={MobileModel:globalThis.MobileModel,ExperimentTiming:{},URL,URLSearchParams,AbortController,Date,
+  const context={MobileModel:globalThis.MobileModel,ExperimentTiming:globalThis.ExperimentTiming,URL,URLSearchParams,AbortController,Date,
     document:{hidden:false,getElementById:node,createElement:element,querySelectorAll:()=>[],addEventListener(){}},
     location:{origin:'https://lab.example',pathname:'/mobile/',search:'',hash,href:'https://lab.example/mobile/'+hash,reload(){reloaded=true;}},
     history:{replaceState(_data,_title,target){replaced=target;}},localStorage:local,sessionStorage:session,
@@ -47,5 +48,42 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
   let complete;
   const race=page(storage({[key]:credential}),storage(),[()=>new Promise(resolve=>{complete=resolve;})]);
   race.node('logout').onclick();complete(state);await flush();assert.equal(race.node('workspace').hidden,true);assert.equal(race.local.getItem(key),null);
-  console.log('Monitor restores pairing, retries read-only after outages, retains credentials through UI reload, clears revoked/logout state and fences stale replies.');
+
+  // Detail view, themed chart and the revision-checked confirm flow.
+  const running={id:'job-1',state:'running',node_id:'node-1',command_id:3,command_ack:3,attempt:1,
+    spec:{name:'夜间训练',algorithm:'sasrec',group:'g1',params:{lr:0.001},resume_supported:true},
+    metrics:{loss:0.5,step:10,score:0.9},
+    timing:{elapsed_seconds:120,started_at:1000,received_at:1000,complete:true},
+    events:[{kind:'metrics',time:1,data:{attempt:1,metrics:{step:1,loss:2}}},{kind:'metrics',time:2,data:{attempt:1,metrics:{step:2,loss:1}}}],
+    log_tail:'step 10 loss 0.5',artifacts:[],detail:'',experiment_results:[]};
+  const rich={jobs:[running],nodes:[{id:'node-1',online:true,mode:'run',snapshot:{gpus:[],availability:null,free_ram_mb:8192,disk_free_mb:10240}}],
+    time:1000,version:'0.6.30',session:{name:'Test phone',permission:'control',expires:0}};
+  const deep=page(storage({[key]:credential}),storage(),[rich,running,{ok:true},rich,running]);
+  await flush();
+  assert.equal(deep.node('workspace').hidden,false);
+  const card=deep.node('recent').children[0];
+  assert.equal(card.className,'job');
+  card.onclick();await flush();await flush();
+  assert.equal(deep.node('detail').hidden,false,'Opening a job should show the detail view');
+  assert.equal(deep.node('detail-loading').hidden,true,'The loading skeleton should be gone once the detail arrives');
+  assert.equal(deep.node('detail-status').className,'badge running');
+  assert.match(deep.node('detail-timer').textContent,/^\d{2}:\d{2}:\d{2}$/,'Detail view should show a running timer');
+  assert.match(deep.node('detail-node').textContent,/算力端在线/);
+  deep.node('metric-key').value='loss';deep.node('metric-key').onchange();
+  assert.equal(deep.node('chart').hidden,false);
+  assert.equal(deep.node('chart').children.length,2,'Chart should draw a themed line and an end marker');
+  assert.match(deep.node('chart-note').textContent,/个回传点/);
+  assert.equal(deep.node('metrics').children.length,3,'Metrics keep their step/time/attempt entries');
+  deep.node('detail-actions').children[0].onclick();
+  assert.equal(deep.node('confirm').hidden,false,'An action should ask for confirmation first');
+  assert.ok(deep.node('confirm-message').textContent.includes('夜间训练'));
+  deep.node('confirm-yes').onclick();await flush();await flush();
+  const post=deep.requests.find(request=>request.method==='POST');
+  assert.ok(post,'Confirming an action should post it');
+  assert.equal(post.path,'/api/mobile/action');
+  assert.deepEqual(JSON.parse(post.body),{job_id:'job-1',action:'stop',expected_command_id:3});
+  assert.equal(deep.node('confirm').hidden,true);
+  deep.node('back').onclick();
+  assert.equal(deep.node('detail').hidden,true);assert.equal(deep.node('workspace').hidden,false);
+  console.log('Monitor restores pairing, retries read-only after outages, retains credentials through UI reload, clears revoked/logout state, fences stale replies and drives the detail view, themed chart and revision-checked confirm flow.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

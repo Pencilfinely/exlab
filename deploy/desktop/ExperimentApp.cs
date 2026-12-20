@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Collections;
 using System.Diagnostics;
@@ -373,45 +373,51 @@ namespace ExperimentManagerDesktop {
 
     sealed class InstallerForm : IconForm {
         bool installing;
-        Button install=new Button { Text="安装并启动 / Install", AutoSize=true };
-        CheckBox desktop=new CheckBox { Text="创建桌面快捷方式", Checked=true, AutoSize=true };
-        CheckBox startup=new CheckBox { Text="登录 Windows 后后台启动", Checked=false, AutoSize=true };
+        Button install=UiTheme.NewButton("安装并启动",UiRole.Primary);
+        CheckBox desktop=UiTheme.NewCheck("创建桌面快捷方式");
+        CheckBox startup=UiTheme.NewCheck("登录 Windows 后后台启动");
         TextBox location=new TextBox { Dock=DockStyle.Fill };
         TextBox data=new TextBox { Dock=DockStyle.Fill };
         TextBox pairing=new TextBox { Dock=DockStyle.Fill,ReadOnly=true };
-        Label status=new Label { AutoSize=true,MaximumSize=new Size(530,0) };
+        Label status=UiTheme.NewText("",530,UiRole.Body);
+        readonly UiProgress busyBar=UiTheme.NewProgress(6);
         internal InstallerForm(string[] args) {
-            Text="安装 "+App.Title; Size=new Size(650,540); MinimumSize=Size; StartPosition=FormStartPosition.CenterScreen;
+            Text="安装 "+App.Title; Size=UiTheme.Sz(650,540); MinimumSize=Size; StartPosition=FormStartPosition.CenterScreen;
+            desktop.Checked=true;
             startup.Checked=DesktopRuntime.AutoStart;
             var saved=App.ReadSettings();
             if(App.Has(args,"--apply-update"))desktop.Checked=saved.ContainsKey("desktop_shortcut")?App.Flag(saved,"desktop_shortcut"):
                 (File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),App.ShortcutName))||
                  File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),App.LegacyShortcutName)));
             if(App.Worker)pairing.Text=App.Text(saved,"pairing_file");
-            Font=new Font("Microsoft YaHei UI",10); BackColor=Color.White;
-            var panel=new TableLayoutPanel { Dock=DockStyle.Fill,Padding=new Padding(24),ColumnCount=1,RowCount=10 };
+            var panel=new TableLayoutPanel { Dock=DockStyle.Fill,Padding=UiTheme.Pad(UiTheme.Space6),ColumnCount=1,RowCount=10 };
             panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            panel.Controls.Add(new Label { Text=App.Title,Font=new Font(Font.FontFamily,19,FontStyle.Bold),AutoSize=true });
-            panel.Controls.Add(new Label { Text="安装目录",AutoSize=true });
+            for(int index=0;index<10;index++)panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            panel.Controls.Add(UiTheme.NewHeading(App.Title,530));
+            panel.Controls.Add(UiTheme.NewText("安装目录",530,UiRole.Muted));
             location.Text=App.Arg(args,"--install-dir")??InstallLayout.Location(saved);
             var directoryRow=new TableLayoutPanel {Dock=DockStyle.Top,ColumnCount=2,AutoSize=true};
             directoryRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));directoryRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            var pickDirectory=new Button {Text="选择…",AutoSize=true};
+            var pickDirectory=UiTheme.NewButton("选择…",UiRole.Secondary);
             pickDirectory.Click+=(s,e)=>{using(var picker=new FolderBrowserDialog {Description="选择此客户端的安装目录",SelectedPath=location.Text})
                 if(picker.ShowDialog()==DialogResult.OK)location.Text=picker.SelectedPath;};
             directoryRow.Controls.Add(location,0,0);directoryRow.Controls.Add(pickDirectory,1,0);panel.Controls.Add(directoryRow);
             string defaultData=InstallLayout.Data(saved,location.Text);
             bool follow=!App.Worker&&!saved.ContainsKey("data_root")&&App.Arg(args,"--data-root")==null&&defaultData==Path.Combine(location.Text,"Data");
             location.TextChanged+=(s,e)=>{if(follow&&data.Text==defaultData){defaultData=location.Text.TrimEnd('\\')+"\\Data";data.Text=defaultData;}};
-            panel.Controls.Add(new Label { Text=App.Worker?"导入主控提供的配对凭证（已有节点可直接复用）":"主控数据目录（升级时可选择原实验台目录）",AutoSize=true });
+            panel.Controls.Add(UiTheme.NewText(App.Worker?"导入主控提供的配对凭证（已有节点可直接复用）":"主控数据目录（升级时可选择原实验台目录）",530,UiRole.Muted));
             var row=new TableLayoutPanel { Dock=DockStyle.Top,ColumnCount=2,AutoSize=true };
             row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100)); row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            var browse=new Button { Text="选择…", AutoSize=true };
+            var browse=UiTheme.NewButton("选择…",UiRole.Secondary);
             if(App.Worker) { row.Controls.Add(pairing,0,0); browse.Click+=(s,e)=>{ using(var f=new OpenFileDialog { Filter="节点凭证 (*.json)|*.json" }) if(f.ShowDialog()==DialogResult.OK) pairing.Text=f.FileName; }; }
             else { data.Text=App.Arg(args,"--data-root")??defaultData; row.Controls.Add(data,0,0); browse.Click+=(s,e)=>{ using(var f=new FolderBrowserDialog { Description="选择实验台数据目录",SelectedPath=data.Text }) if(f.ShowDialog()==DialogResult.OK) data.Text=f.SelectedPath; }; }
-            row.Controls.Add(browse,1,0); panel.Controls.Add(row); panel.Controls.Add(desktop); panel.Controls.Add(startup); panel.Controls.Add(status); panel.Controls.Add(install); Controls.Add(panel);
+            row.Controls.Add(browse,1,0); panel.Controls.Add(row); panel.Controls.Add(desktop); panel.Controls.Add(startup);
+            busyBar.Visible=false;busyBar.Marquee=true;panel.Controls.Add(busyBar);
+            panel.Controls.Add(status); panel.Controls.Add(install); Controls.Add(panel);
+            UiTheme.Apply(this);UiTheme.Watch(this);
             install.Click+=async (s,e)=> {
-                if(installing)return;installing=true;install.Enabled=false; status.Text="正在安装…";
+                if(installing)return;installing=true;install.Enabled=false;UseWaitCursor=true;busyBar.Visible=true;
+                UiTheme.ShowProgress(status,"正在安装…");
                 string stage="installing";
                 try {
                     App.UpdateReport(stage,"running");
@@ -425,9 +431,9 @@ namespace ExperimentManagerDesktop {
                     launched.Dispose();
                     await Task.Run(()=>App.ScheduleInstallerCleanup(destination));
                     installing=false;Close();
-                } catch(Exception ex) { App.UpdateReport(stage,"failed",ex.Message);status.Text=ex.Message;try{if(WorkerBoot.Managed&&File.Exists(WorkerBoot.SuspendPath))WorkerBoot.ResumeAfterUpdate();}catch(Exception recovery){status.Text+="\n后台恢复失败："+recovery.Message;}installing=false;install.Enabled=true; }
+                } catch(Exception ex) { App.UpdateReport(stage,"failed",ex.Message);UiTheme.ShowError(status,ex.Message);try{if(WorkerBoot.Managed&&File.Exists(WorkerBoot.SuspendPath))WorkerBoot.ResumeAfterUpdate();}catch(Exception recovery){UiTheme.ShowError(status,status.Text+"\n后台恢复失败："+recovery.Message);}installing=false;install.Enabled=true;UseWaitCursor=false;busyBar.Visible=false; }
             };
-            FormClosing+=(s,e)=>{if(installing){e.Cancel=true;status.Text="正在安装，请等待完成后再关闭。";}};
+            FormClosing+=(s,e)=>{if(installing){e.Cancel=true;UiTheme.ShowProgress(status,"正在安装，请等待完成后再关闭。");}};
             if(App.Has(args,"--apply-update"))Shown+=(s,e)=>install.PerformClick();
             ResumeLayout(true);
         }
@@ -531,20 +537,24 @@ namespace ExperimentManagerDesktop {
         bool startingAfterUpdate;
         bool deactivated;
         bool updatingStartup;
-        CheckBox startup=new CheckBox { Text="开机自启（登录 Windows 后）",AutoSize=true };
-        CheckBox autoEnableCompute=new CheckBox { Text="启动客户端后自动启用算力",AutoSize=true };
-        CheckBox autoUpdate=new CheckBox { Text="自动检查、下载并排队安装更新",AutoSize=true };
-        CheckBox releaseResources=new CheckBox { Text="退出客户端时自动释放空闲的 Docker 与 WSL",AutoSize=true };
-        Label updateStatus=new Label { AutoSize=true,MaximumSize=new Size(810,0) };
+        CheckBox startup=UiTheme.NewCheck("开机自启（登录 Windows 后）");
+        CheckBox autoEnableCompute=UiTheme.NewCheck("启动客户端后自动启用算力");
+        CheckBox autoUpdate=UiTheme.NewCheck("自动检查、下载并排队安装更新");
+        CheckBox releaseResources=UiTheme.NewCheck("退出客户端时自动释放空闲的 Docker 与 WSL");
+        Label updateStatus=UiTheme.NewText("",810,UiRole.Muted);
         internal DesktopUpdateQueue UpdateQueue;
         internal UpdateRelease AvailableUpdate;
         internal event Action UpdatesChanged;
         bool checkingUpdates,pumpingUpdates;
         DateTime nextAutoCheck=DateTime.MinValue,nextCleanup=DateTime.MinValue;
         internal string UpdateDetail="";
-        Label summary=new Label { AutoSize=true, MaximumSize=new Size(810,0), Text="正在检查状态…" };
-        TextBox log=new TextBox { Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Both,Dock=DockStyle.Fill,WordWrap=false,Font=new Font("Consolas",9) };
+        Label summary=UiTheme.NewText("正在检查状态…",810,UiRole.Body);
+        TextBox log=new TextBox { Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Both,Dock=DockStyle.Fill,WordWrap=false };
         readonly TextBox workerDetails=new TextBox {Multiline=true,ReadOnly=true,Dock=DockStyle.Top,Height=150,ScrollBars=ScrollBars.Vertical,BorderStyle=BorderStyle.None};
+        readonly UiProgress busyBar=UiTheme.NewProgress(4);
+        readonly TableLayoutPanel statusRows=new TableLayoutPanel {Dock=DockStyle.Top,AutoSize=true,ColumnCount=2,AutoSizeMode=AutoSizeMode.GrowAndShrink};
+        readonly Label rowCompute=UiTheme.NewText("",0,UiRole.Body),rowVersion=UiTheme.NewText("",0,UiRole.Body);
+        Button storageAction;
         TabControl workerTabs;
         TextBox data=new TextBox { Dock=DockStyle.Fill,ReadOnly=true };
         TextBox pairing=new TextBox { Dock=DockStyle.Fill,ReadOnly=true };
@@ -567,47 +577,53 @@ namespace ExperimentManagerDesktop {
             deactivated=App.Flag(settings,"deactivated");
             startingAfterUpdate=App.Has(args,"--after-update");
             string supplied=App.Arg(args,"--data-root"); if(supplied!=null&&!App.Worker) { DesktopSettings.SelectRoot(settings,supplied); App.SaveSettings(settings); }
-            Text=App.Title; Size=new Size(900,650); MinimumSize=new Size(700,510); StartPosition=FormStartPosition.CenterScreen;
-            Font=new Font("Microsoft YaHei UI",10); BackColor=Color.FromArgb(246,248,251);
-            var layout=new TableLayoutPanel { Dock=DockStyle.Fill,Padding=new Padding(24),ColumnCount=1,RowCount=7 };
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.Controls.Add(new Label { Text=App.Title,Font=new Font(Font.FontFamily,21,FontStyle.Bold),AutoSize=true });
-            layout.Controls.Add(summary);
+            Text=App.Title; Size=UiTheme.Sz(900,650); MinimumSize=UiTheme.Sz(700,510); StartPosition=FormStartPosition.CenterScreen;
+            // Style before parenting: changing a text box font or border after it
+            // was laid out collapses a docked multiline box to one line.
+            UiTheme.Mark(log,UiRole.Mono);UiTheme.Style(log);UiTheme.Mark(workerDetails,UiRole.Mono);UiTheme.Style(workerDetails);
+            var layout=new TableLayoutPanel { Dock=DockStyle.Fill,Padding=UiTheme.Pad(UiTheme.Space6),ColumnCount=1,RowCount=8 };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            for(int row=0;row<7;row++)layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+            // Cells are assigned explicitly: a hidden control never consumes a
+            // cell, so an implicit add would shift the log out of its row.
+            layout.Controls.Add(UiTheme.NewText(App.Title,810,UiRole.Title),0,0);
+            layout.Controls.Add(summary,0,1);
             var controls=new TableLayoutPanel { Dock=DockStyle.Top,AutoSize=true,ColumnCount=3 };
             controls.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize)); controls.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100)); controls.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             if(App.Worker) {
-                controls.Controls.Add(new Label {Text="Ubuntu",AutoSize=true},0,0); controls.Controls.Add(distro,1,0);
-                controls.Controls.Add(new Label {Text="节点凭证",AutoSize=true},0,1); controls.Controls.Add(pairing,1,1);
-                pairing.Text=App.Text(settings,"pairing_file"); var choose=new Button {Text="选择文件…",AutoSize=true};
+                controls.Controls.Add(UiTheme.NewText("Ubuntu",0,UiRole.Muted),0,0); controls.Controls.Add(distro,1,0);
+                controls.Controls.Add(UiTheme.NewText("节点凭证",0,UiRole.Muted),0,1); controls.Controls.Add(pairing,1,1);
+                pairing.Text=App.Text(settings,"pairing_file"); var choose=UiTheme.NewButton("选择文件…",UiRole.Secondary);
                 choose.Click+=(s,e)=>{ using(var picker=new OpenFileDialog {Filter="主控配对凭证 (*.json)|*.json"}) if(picker.ShowDialog()==DialogResult.OK) { pairing.Text=picker.FileName; settings["pairing_file"]=pairing.Text; App.SaveSettings(settings); } }; controls.Controls.Add(choose,2,1);
-                controls.Controls.Add(new Label {Text="已有配置",AutoSize=true},0,2); controls.Controls.Add(existing,1,2);
+                controls.Controls.Add(UiTheme.NewText("已有配置",0,UiRole.Muted),0,2); controls.Controls.Add(existing,1,2);
                 configs.Add(""); existing.Items.Add("自动选择 / 新节点使用凭证"); existing.SelectedIndex=0;
                 distro.SelectedIndexChanged+=(s,e)=>{settings["distribution"]=Convert.ToString(distro.SelectedItem);App.SaveSettings(settings);};
-                var paste=new Button {Text="粘贴连接凭证",AutoSize=true};paste.Click+=(s,e)=>ImportClipboard();controls.Controls.Add(paste,2,2);
+                var paste=UiTheme.NewButton("粘贴连接凭证",UiRole.Secondary);paste.Click+=(s,e)=>ImportClipboard();controls.Controls.Add(paste,2,2);
             } else {
                 data.Text=DesktopSettings.Root(settings);
                 DesktopSettings.SelectRoot(settings,data.Text);App.SaveSettings(settings);
                 App.ClientTrace("settings_source",DesktopSettings.PhysicalPath(App.SettingsFile));
                 App.ClientTrace("workspace_selected",data.Text);
-                controls.Controls.Add(new Label {Text="数据目录",AutoSize=true},0,0); controls.Controls.Add(data,1,0);
-                var choose=new Button {Text="切换目录…",AutoSize=true}; choose.Click+=async(s,e)=>{using(var picker=new FolderBrowserDialog {SelectedPath=data.Text,Description="选择已有或新建的主控数据目录"}) if(picker.ShowDialog()==DialogResult.OK) {
+                controls.Controls.Add(UiTheme.NewText("数据目录",0,UiRole.Muted),0,0); controls.Controls.Add(data,1,0);
+                var choose=UiTheme.NewButton("切换目录…",UiRole.Secondary); choose.Click+=async(s,e)=>{using(var picker=new FolderBrowserDialog {SelectedPath=data.Text,Description="选择已有或新建的主控数据目录"}) if(picker.ShowDialog()==DialogResult.OK) {
                     string selected=Path.GetFullPath(picker.SelectedPath);if(string.Equals(selected,data.Text,StringComparison.OrdinalIgnoreCase))return;
                     await Execute(async()=>{var previous=await Controller("controller-status");if(App.Flag(previous,"running"))throw new InvalidOperationException("请先停用当前主控，再切换数据目录；节点中的 Docker 实验可继续运行。");DesktopSettings.SelectRoot(settings,selected);App.SaveSettings(settings);data.Text=DesktopSettings.Root(settings);RefreshLaunchers();});RefreshState();
                 }};controls.Controls.Add(choose,2,0);
             }
-            layout.Controls.Add(controls);
-            var actions=new FlowLayoutPanel {Dock=DockStyle.Top,AutoSize=true};
-            AddButton(actions,App.Worker?"启用算力":"打开工作空间",()=> { if(App.Worker) StartWorker(); else OpenController(); });
-            AddButton(actions,App.Worker?"停用并释放 Docker / WSL":"停用中控",()=>Stop());
-            AddButton(actions,"迁移数据…",()=>MoveData());
-            if(App.Worker) AddButton(actions,"显卡设置",()=>OpenGpuSettings());
-            if(App.Worker) AddButton(actions,"暂停 / 恢复",()=>OpenComputeSettings());
-            AddButton(actions,"刷新状态",()=>RefreshState()); AddButton(actions,"打开日志",()=>App.OpenFile(lastLog));
-            if(App.Worker)AddButton(actions,"存储与环境…",()=>{if(busy)return;busy=true;timer.Stop();try{using(var form=new WorkerStorageForm((action,options)=>WorkerCommand(action,options)))form.ShowDialog(this);}finally{busy=false;timer.Start();RefreshState();}});
-            AddButton(actions,"检查更新 · "+App.Version,()=>CheckUpdates());
-            if(App.Worker)AddButton(actions,"无人值守启动…",()=>OpenBootSettings());
-            AddButton(actions,"转入后台",()=>Hide()); layout.Controls.Add(actions);
-            var preferences=new FlowLayoutPanel {Dock=DockStyle.Top,AutoSize=true};
+            layout.Controls.Add(controls,0,2);
+            var actions=UiTheme.NewRow(810);actions.Dock=DockStyle.Top;
+            AddButton(actions,"enable",App.Worker?"启用算力":"打开工作空间",UiRole.Primary,()=> { if(App.Worker) StartWorker(); else OpenController(); });
+            AddButton(actions,"stop",App.Worker?"停用并释放 Docker / WSL":"停用中控",UiRole.Danger,()=>Stop());
+            AddButton(actions,"move","迁移数据…",UiRole.Secondary,()=>MoveData());
+            if(App.Worker) AddButton(actions,"gpu","显卡设置",UiRole.Secondary,()=>OpenGpuSettings());
+            if(App.Worker) AddButton(actions,"pause","暂停 / 恢复",UiRole.Secondary,()=>OpenComputeSettings());
+            AddButton(actions,"refresh","刷新状态",UiRole.Secondary,()=>RefreshState()); AddButton(actions,"log","打开日志",UiRole.Secondary,()=>App.OpenFile(lastLog));
+            if(App.Worker)storageAction=AddButton(actions,"storage","存储与环境…",UiRole.Secondary,()=>{if(busy)return;busy=true;timer.Stop();try{using(var form=new WorkerStorageForm((action,options)=>WorkerCommand(action,options)))form.ShowDialog(this);}finally{busy=false;timer.Start();RefreshState();}});
+            AddButton(actions,"update","检查更新 · "+App.Version,UiRole.Secondary,()=>CheckUpdates());
+            if(App.Worker)AddButton(actions,"boot","无人值守启动…",UiRole.Secondary,()=>OpenBootSettings());
+            AddButton(actions,"background","转入后台",UiRole.Ghost,()=>Hide()); layout.Controls.Add(actions,0,3);
+            var preferences=UiTheme.NewRow(810);preferences.Dock=DockStyle.Top;
             startup.Checked=DesktopRuntime.AutoStart;startup.CheckedChanged+=(s,e)=>{
                 if(updatingStartup)return;
                 try{DesktopRuntime.AutoStart=startup.Checked;summary.Text=startup.Checked?"已开启：登录 Windows 后在后台启动客户端。":"已关闭开机自启。";}
@@ -626,8 +642,9 @@ namespace ExperimentManagerDesktop {
             releaseResources.CheckedChanged+=(s,e)=>{settings["release_resources"]=releaseResources.Checked;App.SaveSettings(settings);};
             preferences.Controls.Add(startup);if(App.Worker)preferences.Controls.Add(autoEnableCompute);
             preferences.Controls.Add(autoUpdate);if(App.Worker)preferences.Controls.Add(releaseResources);
-            layout.Controls.Add(preferences);
-            layout.Controls.Add(updateStatus);layout.Controls.Add(log); layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+            layout.Controls.Add(preferences,0,4);
+            busyBar.Visible=false;busyBar.Marquee=true;layout.Controls.Add(busyBar,0,5);
+            layout.Controls.Add(updateStatus,0,6);layout.Controls.Add(log,0,7);
             if(App.Worker)BuildWorkerLayout(layout,controls,actions,preferences);
             Controls.Add(layout);
             tray=new NotifyIcon { Icon=trayIcons.TrayIcon,Text=App.Title,Visible=true };
@@ -638,7 +655,7 @@ namespace ExperimentManagerDesktop {
             menu.Items.Add(App.Worker?"日志":"状态与日志",null,(s,e)=>{ShowStatus();if(workerTabs!=null)workerTabs.SelectedIndex=2;}); menu.Items.Add("退出",null,(s,e)=>ExitFromTray()); tray.ContextMenuStrip=menu;tray.DoubleClick+=(s,e)=>OpenFromTray();
             ApplyBootControls();
             FormClosing+=(s,e)=>{if(!exiting){e.Cancel=true;Hide();}else{timer.Stop();tray.Visible=false;}};
-            timer.Tick+=async(s,e)=>{if(timerPumping)return;timerPumping=true;try{tray.Icon=trayIcons.TrayIcon;await PumpHostControl();await PumpUpdates();if(!exiting&&Visible)RefreshState();}finally{timerPumping=false;}};
+            timer.Tick+=async(s,e)=>{UiTheme.SyncIfChanged();if(timerPumping)return;timerPumping=true;try{tray.Icon=trayIcons.TrayIcon;await PumpHostControl();await PumpUpdates();if(!exiting&&Visible)RefreshState();}finally{timerPumping=false;}};
             Shown+=async (s,e)=> {
                 timer.Start();App.ClientTrace("client_shown");
                 if(startingAfterUpdate)App.UpdateReport("client_start","launched");
@@ -657,6 +674,7 @@ namespace ExperimentManagerDesktop {
                 } else if(deactivated)DisplayInactive();else if(background) { await Execute(async()=>{await Controller("controller-start");Hide();}); } else OpenController();
                 NotifyUpdates();await PumpHostControl();await PumpUpdates();
             };
+            UiTheme.Apply(this);UiTheme.Watch(this);
             ResumeLayout(true);
         }
         protected override void Dispose(bool disposing) {
@@ -668,44 +686,65 @@ namespace ExperimentManagerDesktop {
             base.Dispose(disposing);
             if(disposing) trayIcons.Dispose();
         }
-        static void AddButton(Control parent,string text,Action action) {var button=new Button {Text=text,AutoSize=true,Margin=new Padding(0,8,12,8)};button.Click+=(s,e)=>action();parent.Controls.Add(button);}
+        static Button AddButton(Control parent,string key,string text,UiRole role,Action action) {
+            var button=UiTheme.NewButton(text,role,action);
+            // Routing uses this stable key, never the caption.
+            button.Name="action-"+key;
+            parent.Controls.Add(button);
+            return button;
+        }
+        void AddStatusRow(string name,Label value) {
+            var key=UiTheme.NewText(name,0,UiRole.Muted);key.Margin=UiTheme.Pad(0,0,UiTheme.Space4,UiTheme.Space1);
+            value.Margin=UiTheme.Pad(0,0,0,UiTheme.Space1);
+            statusRows.Controls.Add(key);statusRows.Controls.Add(value);
+        }
         void BuildWorkerLayout(TableLayoutPanel layout,Control connection,Control actions,FlowLayoutPanel preferences) {
-            MinimumSize=new Size(820,570);
+            MinimumSize=UiTheme.Sz(820,570);
             layout.Controls.Clear();layout.RowStyles.Clear();layout.RowCount=2;
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-            layout.Controls.Add(WorkerUi.Copy("ExLab Worker",740,true));
-            workerTabs=new TabControl {Dock=DockStyle.Fill,Padding=new Point(18,10)};layout.Controls.Add(workerTabs);
-            var overview=new TabPage("概览") {BackColor=Color.White,Padding=new Padding(22)};
-            var settingsPage=new TabPage("设置") {BackColor=Color.White,Padding=new Padding(22),AutoScroll=true};
-            var logsPage=new TabPage("日志") {BackColor=Color.White,Padding=new Padding(16)};
+            layout.Controls.Add(UiTheme.NewText("ExLab Worker",740,UiRole.Title));
+            workerTabs=new UiTabs {Dock=DockStyle.Fill,Padding=new Point(UiTheme.Px(18),UiTheme.Px(10))};layout.Controls.Add(workerTabs);
+            var overview=new TabPage("概览") {Padding=UiTheme.Pad(UiTheme.Space5)};
+            var settingsPage=new TabPage("设置") {Padding=UiTheme.Pad(UiTheme.Space5),AutoScroll=true};
+            var logsPage=new TabPage("日志") {Padding=UiTheme.Pad(UiTheme.Space4)};
+            UiTheme.Mark(overview,UiRole.Surface);UiTheme.Mark(settingsPage,UiRole.Surface);UiTheme.Mark(logsPage,UiRole.Surface);
             workerTabs.TabPages.AddRange(new[]{overview,settingsPage,logsPage});
-            var home=WorkerUi.Stack(740);home.Dock=DockStyle.Fill;home.AutoScroll=true;overview.Controls.Add(home);
-            summary.MaximumSize=new Size(710,0);summary.ForeColor=WorkerUi.Ink;summary.Margin=new Padding(0,8,0,24);home.Controls.Add(summary);
-            var primary=new FlowLayoutPanel {AutoSize=true,MaximumSize=new Size(710,0)};home.Controls.Add(primary);
-            var options=WorkerUi.Stack(710);options.Dock=DockStyle.Top;settingsPage.Controls.Add(options);
-            options.Controls.Add(WorkerUi.Copy("连接",710,true));connection.MinimumSize=new Size(690,0);options.Controls.Add(connection);
-            options.Controls.Add(WorkerUi.Copy("启动与更新",710,true));
+            var home=UiTheme.NewStack(740);home.Dock=DockStyle.Fill;home.AutoScroll=true;overview.Controls.Add(home);
+            UiTheme.Mark(summary,UiRole.Body).Wrap=710;summary.Margin=UiTheme.Pad(0,UiTheme.Space2,0,UiTheme.Space3);home.Controls.Add(summary);
+            statusRows.ColumnCount=2;statusRows.RowCount=2;
+            statusRows.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));statusRows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            for(int row=0;row<2;row++)statusRows.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            AddStatusRow("本机执行",rowCompute);AddStatusRow("版本",rowVersion);
+            rowCompute.MaximumSize=UiTheme.Sz(520,0);rowVersion.MaximumSize=UiTheme.Sz(520,0);
+            home.Controls.Add(statusRows);
+            home.Controls.Add(busyBar);
+            var primary=UiTheme.NewRow(710);home.Controls.Add(primary);
+            var options=UiTheme.NewStack(710);options.Dock=DockStyle.Top;settingsPage.Controls.Add(options);
+            options.Controls.Add(UiTheme.NewHeading("连接",710));connection.MinimumSize=UiTheme.Sz(690,0);options.Controls.Add(connection);
+            options.Controls.Add(UiTheme.NewHeading("启动与更新",710));
             startup.Text="登录 Windows 后启动客户端";autoEnableCompute.Text="客户端启动时启用算力";autoUpdate.Text="自动更新";releaseResources.Text="退出时释放空闲资源";
-            preferences.FlowDirection=FlowDirection.TopDown;preferences.WrapContents=false;preferences.Width=690;options.Controls.Add(preferences);
-            var settingsActions=new FlowLayoutPanel {AutoSize=true,MaximumSize=new Size(690,0)};options.Controls.Add(settingsActions);
-            var logActions=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Bottom};logsPage.Controls.Add(logActions);
+            preferences.FlowDirection=FlowDirection.TopDown;preferences.WrapContents=false;preferences.Width=UiTheme.Px(690);options.Controls.Add(preferences);
+            var settingsActions=UiTheme.NewRow(690);options.Controls.Add(settingsActions);
+            var logActions=UiTheme.NewRow(690);logActions.Dock=DockStyle.Bottom;logsPage.Controls.Add(logActions);
             var buttons=new List<Control>();foreach(Control button in actions.Controls)buttons.Add(button);
             foreach(Control control in buttons) {
                 var button=control as Button;if(button==null)continue;
-                if(button.Text=="启用算力"||button.Text=="停用并释放 Docker / WSL"||button.Text=="暂停 / 恢复") {
-                    WorkerUi.Button(button,button.Text=="启用算力");primary.Controls.Add(button);
-                    if(button.Text.StartsWith("停用"))button.Text="停用并释放";
-                    if(button.Text=="暂停 / 恢复")button.Text="暂停接单…";
-                } else if(button.Text=="刷新状态"||button.Text=="打开日志") {WorkerUi.Button(button);logActions.Controls.Add(button);}
-                else if(button.Text!="转入后台") {WorkerUi.Button(button);settingsActions.Controls.Add(button);if(button.Text=="无人值守启动…")button.Text="开机启动…";}
+                string key=button.Name??String.Empty;
+                if(key=="action-enable"||key=="action-stop"||key=="action-pause") {
+                    UiTheme.Mark(button,key=="action-enable"?UiRole.Primary:key=="action-stop"?UiRole.Danger:UiRole.Secondary);
+                    primary.Controls.Add(button);
+                    if(key=="action-stop")button.Text="停用并释放";
+                    if(key=="action-pause")button.Text="暂停接单…";
+                } else if(key=="action-refresh"||key=="action-log") {UiTheme.Mark(button,UiRole.Secondary);logActions.Controls.Add(button);}
+                else if(key!="action-background") {UiTheme.Mark(button,UiRole.Secondary);settingsActions.Controls.Add(button);if(key=="action-boot")button.Text="开机启动…";}
             }
-            home.Controls.Add(WorkerUi.Copy("停用会保存并停止实验；暂停接单可让当前实验继续。",710));
-            home.Controls.Add(WorkerUi.Link("状态详情与日志",()=>workerTabs.SelectedIndex=2));
-            home.Controls.Add(WorkerUi.Copy("开机启动",710,true));
-            home.Controls.Add(WorkerUi.Copy("无需登录 Windows，即可自动运行。",710));
-            home.Controls.Add(WorkerUi.Link("设置开机启动",()=>OpenBootSettings()));
-            home.Controls.Add(WorkerUi.Link("连接与显卡设置",()=>workerTabs.SelectedIndex=1));
-            home.Controls.Add(WorkerUi.Link("存储与环境",()=>{foreach(Control item in settingsActions.Controls)if(item is Button&&item.Text=="存储与环境…")((Button)item).PerformClick();}));
+            home.Controls.Add(UiTheme.NewCopy("停用会保存并停止实验；暂停接单可让当前实验继续。",710));
+            home.Controls.Add(UiTheme.NewLink("状态详情与日志",()=>workerTabs.SelectedIndex=2));
+            home.Controls.Add(UiTheme.NewHeading("开机启动",710));
+            home.Controls.Add(UiTheme.NewCopy("无需登录 Windows，即可自动运行。",710));
+            home.Controls.Add(UiTheme.NewLink("设置开机启动",()=>OpenBootSettings()));
+            home.Controls.Add(UiTheme.NewLink("连接与显卡设置",()=>workerTabs.SelectedIndex=1));
+            home.Controls.Add(UiTheme.NewLink("存储与环境",()=>{if(storageAction!=null)storageAction.PerformClick();}));
             options.Controls.Add(updateStatus);
             logsPage.Controls.Add(log);logsPage.Controls.Add(workerDetails);log.BringToFront();
             if(String.IsNullOrEmpty(App.Text(settings,"distribution")))workerTabs.SelectedIndex=1;
@@ -713,9 +752,9 @@ namespace ExperimentManagerDesktop {
         }
         void SetWorkerSummary(string full,string concise=null) {
             if(!App.Worker){summary.Text=full;return;}
-            workerDetails.Text=full.Replace("\r\n","\n").Replace("\n",Environment.NewLine);summary.Text=concise??full;
+            workerDetails.Text=full.Replace("\r\n","\n").Replace("\n",Environment.NewLine);UiTheme.Show(summary,concise??full,UiRole.Body);
         }
-        async Task Execute(Func<Task> action) { if(busy)return;busy=true;try {await action();}catch(Exception ex){summary.Text=ex.Message;if(startingAfterUpdate)App.UpdateReport("backend_start","failed",ex.Message);try{App.Write(Path.Combine(App.SettingsRoot,"last-error.json"),new{time=DateTime.UtcNow.ToString("o"),detail=ex.Message});}catch(IOException){}catch(UnauthorizedAccessException){}}finally{busy=false;} }
+        async Task Execute(Func<Task> action) { if(busy)return;busy=true;busyBar.Visible=true;UseWaitCursor=true;try {await action();}catch(Exception ex){UiTheme.ShowError(summary,ex.Message);if(startingAfterUpdate)App.UpdateReport("backend_start","failed",ex.Message);try{App.Write(Path.Combine(App.SettingsRoot,"last-error.json"),new{time=DateTime.UtcNow.ToString("o"),detail=ex.Message});}catch(IOException){}catch(UnauthorizedAccessException){}}finally{busy=false;if(!IsDisposed){busyBar.Visible=false;UseWaitCursor=false;}} }
         void ApplyBootControls(){bool editable=!WorkerBoot.Managed;distro.Enabled=editable;existing.Enabled=editable;pairing.Enabled=editable;autoEnableCompute.Enabled=editable;releaseResources.Enabled=editable;}
         void OpenBootSettings() {
             if(WorkerMigration.Running) {
@@ -1174,7 +1213,7 @@ namespace ExperimentManagerDesktop {
             if(!App.Worker&&browserWindowIcons!=null)await Task.Run(()=>browserWindowIcons.CloseOwnedWindows());
         }
         async void OpenController(){await Execute(async()=>{deactivated=false;settings["deactivated"]=false;App.SaveSettings(settings);var result=await Controller("controller-open");string url=App.Text(result,"url");if(!string.IsNullOrEmpty(url)){await OpenAppWindow(url);Hide();}});}
-        void DisplayInactive(){summary.Text=(App.Worker?(App.Flag(settings,"resources_released")?"已停用 · 资源已释放":"已停用 · 资源释放未完成"):"已停用")+" · 点击“"+(App.Worker?"启用算力":"打开工作空间")+"”恢复\n"+App.Text(settings,"release_detail","实验记录与连接身份已保留。");}
+        void DisplayInactive(){UiTheme.Show(summary,(App.Worker?(App.Flag(settings,"resources_released")?"已停用 · 资源已释放":"已停用 · 资源释放未完成"):"已停用")+" · 点击“"+(App.Worker?"启用算力":"打开工作空间")+"”恢复\n"+App.Text(settings,"release_detail","实验记录与连接身份已保留。"),UiRole.Body);}
         void ImportClipboard(){
             try {
                 string text=Clipboard.GetText().Trim();if(text.Length==0||text.Length>16384)throw new Exception("请先复制主控提供的连接凭证（小于 16 KiB）。");
@@ -1261,9 +1300,12 @@ namespace ExperimentManagerDesktop {
                 App.UpdateReport("backend_start","completed",backendVersion);startingAfterUpdate=false;
             }
             string concise=App.Text(value,"node_id","Worker")+" · "+stateLabel;
-            if(availability!=null)concise+="\n"+DesktopRuntime.ComputeState(value).Split('；')[0];
             if(state!="online"&&state!="running"&&state!="stopped")concise+="\n"+App.Text(value,"detail");
             SetWorkerSummary(displayText,concise);
+            if(App.Worker) {
+                rowCompute.Text=availability==null?"—":DesktopRuntime.ComputeState(value);
+                rowVersion.Text=App.Version+(string.IsNullOrEmpty(backendVersion)?"":" · 后台 "+backendVersion);
+            }
             lastLog=App.Text(value,"log_path");
             if(App.Worker) {
                 object raw;if(value.TryGetValue("candidates",out raw)&&raw is IList) foreach(object item in (IList)raw) {

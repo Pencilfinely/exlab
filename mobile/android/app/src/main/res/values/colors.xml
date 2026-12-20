@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- ExLab design tokens, light set. The dark set lives in values-night/colors.xml and is selected
+         by the system uiMode; no Kotlin code may hard-code a colour. -->
+    <color name="brand_primary">#16756a</color>
+    <color name="brand_active">#0f4b45</color>
+    <color name="brand_soft">#eef8f6</color>
+    <color name="brand_on">#ffffff</color>
+    <color name="bg">#f5f7f9</color>
+    <color name="surface">#ffffff</color>
+    <color name="surface_2">#fbfcfd</color>
+    <color name="surface_3">#edf1f5</color>
+    <color name="border">#e1e7ed</color>
+    <color name="border_strong">#cbd5de</color>
+    <color name="divider">#edf1f5</color>
+    <color name="text">#18242d</color>
+    <color name="text_2">#43535f</color>
+    <color name="text_3">#7f8f9c</color>
+    <color name="danger">#bf3a32</color>
+    <color name="focus_ring">#46ab99</color>
+</resources>

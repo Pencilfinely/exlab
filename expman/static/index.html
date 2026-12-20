@@ -1,71 +1,397 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ExLab Center</title><link rel="icon" type="image/vnd.microsoft.icon" href="/favicon.ico"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/workspace.css"><link rel="stylesheet" href="/mobile/connect.css"><link rel="stylesheet" href="/autonomy.css"><link rel="stylesheet" href="/compute.css"></head>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f5f7f9">
+<title>ExLab Center</title>
+<link rel="icon" type="image/vnd.microsoft.icon" href="/favicon.ico">
+<link rel="stylesheet" href="/theme.css">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/workspace.css">
+<link rel="stylesheet" href="/mobile/connect.css">
+<link rel="stylesheet" href="/autonomy.css">
+<link rel="stylesheet" href="/compute.css">
+<script src="/theme.js"></script>
+</head>
 <body>
+<a class="skip-link" href="#workspace">跳到主要内容</a>
 <aside id="sidebar" class="sidebar" aria-label="主导航" hidden>
   <a class="brand" href="#overview" aria-label="实验台总览"><span class="brand-mark">E</span><span class="brand-copy">ExLab<small>EXLAB CENTER</small></span></a>
   <button id="sidebar-toggle" class="sidebar-toggle" type="button" aria-controls="sidebar" aria-expanded="true" aria-label="收起侧栏" title="收起侧栏"><svg id="sidebar-toggle-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16M16 9l-3 3 3 3"/></svg><span id="sidebar-toggle-label" class="sr-only">收起侧栏</span></button>
-  <nav><button class="nav-item active" data-view="overview" aria-current="page"><span aria-hidden="true"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg></span> 总览 <small>Overview</small></button><button class="nav-item" data-view="experiments"><span aria-hidden="true"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M9 3v6l6 12H4L10 9V3M7 15h11"/></svg></span> 实验 <small>Experiments</small></button><button class="nav-item" data-view="matrices"><span aria-hidden="true"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 10h18M10 3v18M15.5 3v18"/></svg></span> 实验矩阵 <small>Matrices</small></button><button class="nav-item" data-view="compute"><span aria-hidden="true"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="3"/><path d="M8 22h8M12 18v4M7 9h1M11 9h6M7 13h1M11 13h6"/></svg></span> 算力 <small>Workers</small></button><button class="nav-item" data-view="projects"><span aria-hidden="true"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 5v8l-9 5-9-5V8zM3 8l9 5 9-5M12 13v8"/></svg></span> 算法项目 <small>Projects</small></button><button class="nav-item" data-view="settings"><span aria-hidden="true"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/><circle cx="12" cy="12" r="5"/></svg></span> 设置 <small>Settings</small></button></nav>
-  <div class="sidebar-bottom"><span class="status-dot"></span> 你的实验工作空间</div>
+  <nav>
+    <button class="nav-item active" data-view="overview" aria-current="page"><span aria-hidden="true"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg></span> 总览 <small>Overview</small></button>
+    <button class="nav-item" data-view="experiments"><span aria-hidden="true"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M9 3v6l6 12H4L10 9V3M7 15h11"/></svg></span> 实验 <small>Experiments</small></button>
+    <button class="nav-item" data-view="matrices"><span aria-hidden="true"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 10h18M10 3v18M15.5 3v18"/></svg></span> 实验矩阵 <small>Matrices</small></button>
+    <button class="nav-item" data-view="compute"><span aria-hidden="true"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="3"/><path d="M8 22h8M12 18v4M7 9h1M11 9h6M7 13h1M11 13h6"/></svg></span> 算力 <small>Workers</small></button>
+    <button class="nav-item" data-view="projects"><span aria-hidden="true"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 5v8l-9 5-9-5V8zM3 8l9 5 9-5M12 13v8"/></svg></span> 算法项目 <small>Projects</small></button>
+    <button class="nav-item" data-view="settings"><span aria-hidden="true"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/><circle cx="12" cy="12" r="5"/></svg></span> 设置 <small>Settings</small></button>
+  </nav>
+  <div class="sidebar-bottom">
+    <div class="sidebar-foot"><span class="status-dot"></span> 你的实验工作空间</div>
+    <div class="sidebar-version">按 <kbd>?</kbd> 查看快捷键</div>
+  </div>
 </aside>
-<div class="app-shell"><header><div><span class="eyebrow" id="page-eyebrow">EXLAB / CENTER</span><h1 id="page-title">总览</h1><p id="page-description">实验、算力和算法项目，都在这里管理。</p></div><div class="status"><span id="connection">未连接</span><button id="logout" class="subtle">更换令牌</button></div></header>
-<main><section id="login" class="card login"><div class="brand-mark">E</div><h2>连接 ExLab</h2><p>从 Center 打开会自动连接；浏览器访问请填写管理凭证。</p><form id="login-form"><label class="sr-only" for="token">管理令牌</label><input id="token" type="password" placeholder="管理令牌" required autocomplete="off"><button>连接</button></form></section><div id="notice" role="status" hidden></div>
+<div class="app-shell">
+<header>
+  <div class="page-heading">
+    <span class="eyebrow" id="page-eyebrow">EXLAB / CENTER</span>
+    <h1 id="page-title">总览</h1>
+    <p id="page-description">实验、算力和算法项目，都在这里管理。</p>
+  </div>
+  <div class="status">
+    <div class="connection-summary">
+      <span id="connection" role="status">未连接</span>
+      <small id="connection-detail"></small>
+    </div>
+    <button id="shortcuts-open" class="icon-button" type="button" aria-label="键盘快捷键" title="键盘快捷键（按 ?）"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 9h.01M11 9h.01M15 9h.01M17 9h.01M7 13h.01M17 13h.01M9 15h6"/></svg></button>
+    <button id="theme-toggle" class="icon-button" type="button" data-theme-toggle aria-pressed="false" aria-label="切换到深色外观" title="切换到深色外观"><svg class="icon-moon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a7 7 0 1 0 10.5 10.5z"/></svg><svg class="icon-sun" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"/></svg></button>
+    <button id="logout" class="subtle">更换令牌</button>
+  </div>
+</header>
+<main>
+<section id="login" class="card login">
+  <div class="brand-mark">E</div>
+  <h2>连接 ExLab</h2>
+  <p>从 Center 打开会自动连接；用浏览器访问时，请填写管理令牌。</p>
+  <form id="login-form"><label class="sr-only" for="token">管理令牌</label><input id="token" type="password" placeholder="管理令牌" required autocomplete="off"><button>连接</button></form>
+</section>
+<div id="notice" role="status" hidden></div>
 <div id="workspace" hidden>
-  <section class="page-view" data-page="overview"><div class="stats"><div><span>等待执行</span><strong id="count-queue">0</strong><small>匹配合适的计算资源</small></div><div><span>正在运行</span><strong id="count-running">0</strong><small>持续同步进度和日志</small></div><div><span>已完成</span><strong id="count-done">0</strong><small>结果文件已独立归档</small></div><div><span>在线算力机</span><strong id="count-nodes">0</strong><small>已连接管理中心</small></div></div>
-    <div class="overview-columns"><section class="card"><div class="section-title"><h2>开始一项实验</h2><span class="eyebrow">GET STARTED</span></div><div class="quick-actions"><button id="quick-import" class="quick-action"><span class="quick-icon">01</span><strong>导入算法项目</strong><small>选择原始项目文件夹，检查自动提取的参数</small><span aria-hidden="true">→</span></button><button id="quick-worker" class="quick-action"><span class="quick-icon">02</span><strong>添加算力机</strong><small>复制连接凭证，在 Worker 粘贴</small><span aria-hidden="true">→</span></button><button id="quick-run" class="quick-action"><span class="quick-icon">03</span><strong>创建实验</strong><small>选择已分发项目、配置与算力机，开始运行</small><span aria-hidden="true">→</span></button></div></section><section class="card"><div class="section-title"><h2>资源概况</h2><button class="text-button" data-go="compute">查看算力 →</button></div><div id="overview-workers" class="overview-list"></div></section></div><section class="card"><div class="section-title"><h2>最近实验</h2><button class="text-button" data-go="experiments">查看全部 →</button></div><div id="recent-jobs" class="overview-list"></div></section>
+  <section class="page-view" data-page="overview">
+    <div class="stats">
+      <div data-go="experiments" role="button" tabindex="0"><span>等待执行</span><strong id="count-queue">0</strong><small>匹配合适的计算资源</small></div>
+      <div data-go="experiments" role="button" tabindex="0"><span>正在运行</span><strong id="count-running">0</strong><small>持续同步进度和日志</small></div>
+      <div data-go="experiments" role="button" tabindex="0"><span>已完成</span><strong id="count-done">0</strong><small>结果文件已独立归档</small></div>
+      <div data-go="compute" role="button" tabindex="0"><span>在线算力机</span><strong id="count-nodes">0</strong><small>已连接管理中心</small></div>
+    </div>
+    <div class="overview-columns">
+      <section class="card">
+        <div class="section-title"><h2>开始一项实验</h2><span class="eyebrow">GET STARTED</span></div>
+        <div class="quick-actions">
+          <button id="quick-import" class="quick-action"><span class="quick-icon">01</span><strong>导入算法项目</strong><small>选择原始项目文件夹，检查自动提取的参数</small><span aria-hidden="true">→</span></button>
+          <button id="quick-worker" class="quick-action"><span class="quick-icon">02</span><strong>添加算力机</strong><small>复制连接凭证，在 Worker 粘贴</small><span aria-hidden="true">→</span></button>
+          <button id="quick-run" class="quick-action"><span class="quick-icon">03</span><strong>创建实验</strong><small>选择已分发项目、配置与算力机，开始运行</small><span aria-hidden="true">→</span></button>
+        </div>
+      </section>
+      <section class="card">
+        <div class="section-title"><h2>资源概况</h2><button class="text-button" data-go="compute">查看算力 →</button></div>
+        <div id="overview-workers" class="overview-list"></div>
+      </section>
+    </div>
+    <section class="card">
+      <div class="section-title"><h2>最近实验</h2><button class="text-button" data-go="experiments">查看全部 →</button></div>
+      <div id="recent-jobs" class="overview-list"></div>
+    </section>
   </section>
-  <section class="page-view" data-page="compute" hidden><section class="card"><div class="section-title"><div><h2>已接入的算力机</h2><p class="muted">连接机器，分配资源。</p></div><button id="add-worker">添加算力机</button></div>
-    <form id="pair-form" class="inset-form" hidden><h3>连接新算力机</h3><p>填写节点标识和主控地址，将连接凭证复制到 Worker。</p><div class="form-grid"><label>节点名称<input id="pair-name" required pattern="[A-Za-z0-9][A-Za-z0-9_.-]{0,63}" placeholder="例如 win2080" maxlength="64"><small>使用字母、数字、连字符或下划线</small></label><label>管理端地址<input id="pair-url" required type="url" list="pair-addresses" placeholder="http://controller-ip:8765"><small>远程机器请使用局域网或私网地址</small></label></div><datalist id="pair-addresses"></datalist><p class="muted">同名节点会导出原配对身份，只有同一台机器重装时才复用名称。</p><div class="actions"><button id="pair-copy" type="button">复制连接凭证</button><button class="subtle">下载文件</button><button id="pair-close" type="button" class="subtle">取消</button></div></form><div id="nodes" class="nodes"></div></section>
-    <form id="node-resource-form" class="card resource-editor" hidden><div class="section-title"><h2 id="node-resource-title">节点资源设置</h2><button id="node-resource-close" type="button" class="subtle">关闭</button></div><p class="muted">适用于所有算力机。设定本实验台可使用的并发和资源预算，显存充足时允许与其他用户共用显卡。每次启动都会重新检查实时空闲显存和内存。</p><p id="node-resource-sync" class="resource-sync" role="status"></p><div id="node-resource-fields" class="form-grid"></div><h3>每张 GPU</h3><div id="node-resource-gpus"></div><p class="muted">多个实验同时运行需要同时满足节点并发、单卡并发、任务共享方式和各项预算。降低上限只影响后续启动，不会停止已有实验。</p><div class="actions"><button id="node-resource-save">保存资源设置</button><button id="node-resource-reload" type="button" class="subtle">重新载入设置</button></div><p id="node-resource-feedback" class="inline-feedback" role="status" hidden></p></form>
+
+  <section class="page-view" data-page="compute" hidden>
+    <section class="card">
+      <div class="section-title"><div><h2>已接入的算力机</h2><p class="muted">连接机器，分配资源。</p></div><button id="add-worker">添加算力机</button></div>
+      <form id="pair-form" class="inset-form" hidden>
+        <h3>连接新算力机</h3>
+        <p>填写节点标识和主控地址，再把连接凭证复制到 Worker。</p>
+        <div class="form-grid">
+          <label>节点名称<input id="pair-name" required pattern="[A-Za-z0-9][A-Za-z0-9_.-]{0,63}" placeholder="例如 win2080" maxlength="64"><small>使用字母、数字、连字符或下划线</small></label>
+          <label>管理端地址<input id="pair-url" required type="url" list="pair-addresses" placeholder="http://controller-ip:8765"><small>远程机器请使用局域网或私网地址</small></label>
+        </div>
+        <datalist id="pair-addresses"></datalist>
+        <p class="muted">同名节点会导出原配对身份，只有同一台机器重装时才复用名称。</p>
+        <div class="actions"><button id="pair-copy" type="button">复制连接凭证</button><button class="subtle">下载文件</button><button id="pair-close" type="button" class="subtle">取消</button></div>
+      </form>
+      <div id="nodes" class="nodes"></div>
+    </section>
+    <form id="node-resource-form" class="card resource-editor" hidden>
+      <div class="section-title"><h2 id="node-resource-title">节点资源设置</h2><button id="node-resource-close" type="button" class="subtle">关闭</button></div>
+      <p class="muted">适用于所有算力机。设定本实验台可使用的并发和资源预算，显存充足时允许与其他用户共用显卡。每次启动都会重新检查实时空闲显存和内存。</p>
+      <p id="node-resource-sync" class="resource-sync" role="status"></p>
+      <div id="node-resource-fields" class="form-grid"></div>
+      <h3>每张 GPU</h3>
+      <div id="node-resource-gpus"></div>
+      <p class="muted">多个实验同时运行需要同时满足节点并发、单卡并发、任务共享方式和各项预算。降低上限只影响后续启动，不会停止已有实验。</p>
+      <div class="actions"><button id="node-resource-save">保存资源设置</button><button id="node-resource-reload" type="button" class="subtle">重新载入设置</button></div>
+      <p id="node-resource-feedback" class="inline-feedback" role="status" hidden></p>
+    </form>
   </section>
-  <section class="page-view" data-page="projects" hidden><section class="card" id="project-library"><div class="section-title"><div><h2>算法项目库</h2><p class="muted">找到项目，查看部署情况，配置并开始实验。</p></div><div class="actions compact"><button id="import-local">导入文件夹</button><button id="upload-project" class="subtle">上传项目包</button><input id="project-file" type="file" accept=".zip,application/zip" hidden></div></div><p id="local-import-unavailable" class="muted" hidden>文件夹导入需要在管理端本机打开实验台。当前浏览器可以上传已生成的 ZIP 项目包并分发。</p><p id="project-progress" role="status" hidden></p>
-    <div class="record-filters"><input id="projects-search" type="search" placeholder="搜索项目名称、标识、版本或节点" aria-label="搜索算法项目"><select id="projects-status-filter" aria-label="筛选项目部署状态"><option value="">所有状态</option><option value="ready">可创建实验</option><option value="pending">分发中</option><option value="failed">部署失败</option><option value="undeployed">未部署</option></select><select id="projects-sort" aria-label="项目排序"><option value="newest">最新导入优先</option><option value="name">按项目名称</option></select></div>
-    <p id="projects-summary" class="muted" role="status"></p><div id="projects-scroll" class="table-wrap record-scroll"><table class="project-table"><thead><tr><th>算法项目 / 版本</th><th>导入时间</th><th>算力准备情况</th><th>操作</th></tr></thead><tbody id="projects"></tbody></table></div>
-    <div class="record-pagination"><label>每页 <select id="projects-page-size" aria-label="项目每页数量"><option value="10">10</option><option value="20">20</option><option value="50">50</option><option value="100">100</option></select> 条</label><span id="projects-page-summary"></span><div class="pagination-controls"><button id="projects-first" class="subtle">首页</button><button id="projects-prev" class="subtle">上一页</button><label>第 <input id="projects-page" type="number" min="1" value="1" aria-label="项目页码"> 页</label><button id="projects-next" class="subtle">下一页</button><button id="projects-last" class="subtle">末页</button></div></div>
-    <details id="project-cleanups" class="advanced" hidden><summary>部署清理进度</summary><div id="project-cleanup-list"></div></details></section>
+
+  <section class="page-view" data-page="projects" hidden>
+    <section class="card" id="project-library">
+      <div class="section-title">
+        <div><h2>算法项目库</h2><p class="muted">找到项目，查看部署情况，配置并开始实验。</p></div>
+        <div class="actions compact"><button id="import-local">导入文件夹</button><button id="upload-project" class="subtle">上传项目包</button><input id="project-file" type="file" accept=".zip,application/zip" hidden></div>
+      </div>
+      <p id="local-import-unavailable" class="muted" hidden>文件夹导入需要在管理端本机打开实验台。当前浏览器可以上传已生成的 ZIP 项目包并分发。</p>
+      <p id="project-progress" role="status" hidden></p>
+      <div class="record-filters">
+        <input id="projects-search" type="search" placeholder="搜索项目名称、标识、版本或节点" aria-label="搜索算法项目">
+        <select id="projects-status-filter" aria-label="筛选项目部署状态"><option value="">所有状态</option><option value="ready">可创建实验</option><option value="pending">分发中</option><option value="failed">部署失败</option><option value="undeployed">未部署</option></select>
+        <select id="projects-sort" aria-label="项目排序"><option value="newest">最新导入优先</option><option value="name">按项目名称</option></select>
+      </div>
+      <p id="projects-summary" class="muted" role="status"></p>
+      <div id="projects-scroll" class="table-wrap record-scroll"><table class="project-table"><thead><tr><th>算法项目 / 版本</th><th>导入时间</th><th>算力准备情况</th><th>操作</th></tr></thead><tbody id="projects"></tbody></table></div>
+      <div class="record-pagination"><label>每页 <select id="projects-page-size" aria-label="项目每页数量"><option value="10">10</option><option value="20">20</option><option value="50">50</option><option value="100">100</option></select> 条</label><span id="projects-page-summary"></span><div class="pagination-controls"><button id="projects-first" class="subtle">首页</button><button id="projects-prev" class="subtle">上一页</button><label>第 <input id="projects-page" type="number" min="1" value="1" aria-label="项目页码"> 页</label><button id="projects-next" class="subtle">下一页</button><button id="projects-last" class="subtle">末页</button></div></div>
+      <details id="project-cleanups" class="advanced" hidden><summary>部署清理进度</summary><div id="project-cleanup-list"></div></details>
+    </section>
     <details class="card project-history" id="import-history-card" hidden><summary>导入草稿与进度</summary><div class="actions compact"><button id="import-history-refresh" class="subtle">刷新导入记录</button></div><div id="import-history" class="overview-list"></div></details>
   </section>
-  <dialog id="project-dialog" class="workspace-dialog project-dialog" aria-labelledby="project-title"><div class="section-title"><div><h2 id="project-title">算法项目</h2><p id="project-subtitle" class="muted"></p></div><button id="project-close" type="button" class="subtle">关闭</button></div>
-    <div class="project-tabs" role="tablist" aria-label="项目操作"><button id="project-tab-deploy" type="button" role="tab" aria-controls="project-pane-deploy">部署到算力端</button><button id="project-tab-run" type="button" role="tab" aria-controls="project-pane-run">创建实验</button><button id="project-tab-info" type="button" role="tab" aria-controls="project-pane-info">项目详情</button></div><p id="project-feedback" class="inline-feedback" role="status" hidden></p>
-    <div class="project-dialog-body"><section id="project-pane-deploy" role="tabpanel" aria-labelledby="project-tab-deploy"><p id="project-deploy-summary" class="callout"></p><div class="project-node-tools"><input id="project-node-search" type="search" placeholder="搜索算力节点" aria-label="搜索项目部署节点"><button id="project-select-online" type="button" class="subtle">选择在线待部署节点</button><button id="project-clear-nodes" type="button" class="subtle">清空选择</button></div><div id="project-node-list" class="project-node-list"></div><p id="project-node-selection" class="muted" role="status"></p><p class="muted">离线节点会在重新连接后领取项目。已安装节点可重新分发，正在分发的节点无需重复选择。</p><div class="actions project-sticky-actions"><button id="project-deploy" type="button">分发项目</button><button id="project-add-worker" type="button" class="subtle">添加算力节点</button><button id="project-go-run" type="button" class="subtle">下一步：创建实验</button></div></section>
-      <section id="project-pane-run" role="tabpanel" aria-labelledby="project-tab-run" hidden><p id="project-run-availability" class="callout" role="status"></p><button id="project-run-prepare" type="button" class="subtle" hidden>选择节点并分发项目</button><form id="project-run-form" novalidate hidden><div class="section-title"><h3 id="project-run-title">配置本次实验</h3><button id="project-run-reset" type="button" class="subtle">恢复配置默认值</button></div><div class="form-grid"><label>实验配置<select id="project-preset" required></select></label><label>实验名称<input id="project-run-name" required maxlength="200"></label></div><h3>本次实验参数</h3><div id="project-param-fields" class="form-grid parameter-grid"></div><details class="advanced"><summary>高级：编辑参数 JSON</summary><label for="project-params">参数对象</label><textarea id="project-params" rows="8" spellcheck="false"></textarea></details><div id="project-resources" class="task-resource-fields"></div><div id="project-scheduling" class="scheduling-fields"></div><div id="project-run-tags" class="draft-tags"></div><p class="muted">修改只用于本次实验。切换配置、关闭窗口会保留输入；点击提交后才会创建任务。</p><p id="project-run-feedback" class="inline-feedback" role="status" hidden></p><div id="project-run-preview-result" aria-live="polite"></div><div class="actions project-sticky-actions"><button id="project-run-submit">提交实验</button><button id="project-run-preview" type="button" class="subtle">预览算力分配</button><button id="project-run-matrix" type="button" class="subtle">转为实验矩阵</button><button id="project-run-close" type="button" class="subtle">关闭并保留输入</button></div></form></section>
-      <section id="project-pane-info" role="tabpanel" aria-labelledby="project-tab-info" hidden><dl id="project-info" class="project-info"></dl><p class="muted">每个版本独立保存。新导入的代码与数据不会替换已经提交的实验。</p><button id="project-delete" type="button" class="subtle danger-text">删除此项目版本</button></section></div>
+
+  <dialog id="project-dialog" class="workspace-dialog project-dialog" aria-labelledby="project-title">
+    <div class="section-title"><div><h2 id="project-title">算法项目</h2><p id="project-subtitle" class="muted"></p></div><button id="project-close" type="button" class="subtle">关闭</button></div>
+    <div class="project-tabs" role="tablist" aria-label="项目操作"><button id="project-tab-deploy" type="button" role="tab" aria-controls="project-pane-deploy">部署到算力端</button><button id="project-tab-run" type="button" role="tab" aria-controls="project-pane-run">创建实验</button><button id="project-tab-info" type="button" role="tab" aria-controls="project-pane-info">项目详情</button></div>
+    <p id="project-feedback" class="inline-feedback" role="status" hidden></p>
+    <div class="project-dialog-body">
+      <section id="project-pane-deploy" role="tabpanel" aria-labelledby="project-tab-deploy">
+        <p id="project-deploy-summary" class="callout"></p>
+        <div class="project-node-tools"><input id="project-node-search" type="search" placeholder="搜索算力节点" aria-label="搜索项目部署节点"><button id="project-select-online" type="button" class="subtle">选择在线待部署节点</button><button id="project-clear-nodes" type="button" class="subtle">清空选择</button></div>
+        <div id="project-node-list" class="project-node-list"></div>
+        <p id="project-node-selection" class="muted" role="status"></p>
+        <p class="muted">离线节点会在重新连接后领取项目。已安装节点可重新分发，正在分发的节点无需重复选择。</p>
+        <div class="actions project-sticky-actions"><button id="project-deploy" type="button">分发项目</button><button id="project-add-worker" type="button" class="subtle">添加算力节点</button><button id="project-go-run" type="button" class="subtle">下一步：创建实验</button></div>
+      </section>
+      <section id="project-pane-run" role="tabpanel" aria-labelledby="project-tab-run" hidden>
+        <p id="project-run-availability" class="callout" role="status"></p>
+        <button id="project-run-prepare" type="button" class="subtle" hidden>选择节点并分发项目</button>
+        <form id="project-run-form" novalidate hidden>
+          <div class="section-title"><h3 id="project-run-title">配置本次实验</h3><button id="project-run-reset" type="button" class="subtle">恢复配置默认值</button></div>
+          <div class="form-grid"><label>实验配置<select id="project-preset" required></select></label><label>实验名称<input id="project-run-name" required maxlength="200"></label></div>
+          <h3>本次实验参数</h3>
+          <div id="project-param-fields" class="form-grid parameter-grid"></div>
+          <details class="advanced"><summary>高级：编辑参数 JSON</summary><label for="project-params">参数对象</label><textarea id="project-params" rows="8" spellcheck="false"></textarea></details>
+          <div id="project-resources" class="task-resource-fields"></div>
+          <div id="project-scheduling" class="scheduling-fields"></div>
+          <div id="project-run-tags" class="draft-tags"></div>
+          <p class="muted">修改只用于本次实验。切换配置、关闭窗口会保留输入；点击提交后才会创建任务。</p>
+          <p id="project-run-feedback" class="inline-feedback" role="status" hidden></p>
+          <div id="project-run-preview-result" aria-live="polite"></div>
+          <div class="actions project-sticky-actions"><button id="project-run-submit">提交实验</button><button id="project-run-preview" type="button" class="subtle">预览算力分配</button><button id="project-run-matrix" type="button" class="subtle">转为实验矩阵</button><button id="project-run-close" type="button" class="subtle">关闭并保留输入</button></div>
+        </form>
+      </section>
+      <section id="project-pane-info" role="tabpanel" aria-labelledby="project-tab-info" hidden>
+        <dl id="project-info" class="project-info"></dl>
+        <p class="muted">每个版本独立保存。新导入的代码与数据不会替换已经提交的实验。</p>
+        <button id="project-delete" type="button" class="subtle danger-text">删除此项目版本</button>
+      </section>
+    </div>
   </dialog>
-  <dialog id="import-dialog" class="workspace-dialog import-dialog" aria-labelledby="import-title"><section id="import-wizard"><div class="section-title"><div><h2 id="import-title">导入算法项目</h2><p id="import-step-description" class="muted"></p></div><button id="import-close" type="button" class="subtle">关闭并保留进度</button></div><div class="import-step-tabs" role="tablist" aria-label="导入流程"><button id="import-step-source" type="button" role="tab">1 · 文件夹</button><button id="import-step-parameters" type="button" role="tab">2 · 入口与参数</button><button id="import-step-data" type="button" role="tab">3 · 数据与环境</button><button id="import-step-metrics" type="button" role="tab">4 · 指标采集</button><button id="import-step-publish" type="button" role="tab">5 · 检查与发布</button></div><p id="import-status" class="progress-message" role="status" hidden></p><div class="import-dialog-body">
-      <section data-import-section="source"><form id="import-source-form"><label>算法项目根目录<div class="input-action"><input id="import-source" required placeholder="例如 E:\PythonProjects\SASRec_Original"><button id="import-browse" type="button" class="subtle">选择文件夹</button></div><small>选择包含原入口和代码的整个项目目录。</small></label><p class="muted">读取后可依次检查参数、数据和指标。原始项目文件保留。</p><button id="import-discover">读取入口和参数</button><button id="import-source-continue" type="button" class="subtle" hidden>继续配置当前草稿</button></form></section>
-      <form id="import-review-form" novalidate hidden><section data-import-section="parameters" hidden><div class="form-grid"><label>项目名称<input id="import-name" required maxlength="200"></label><label>识别到的训练入口<select id="import-entry"></select><small>切换入口会重新提取配置，请先确认实际训练入口。</small></label></div><details class="advanced"><summary>项目标识与工作目录</summary><div class="form-grid"><label>项目标识<input id="import-project-id" required pattern="[A-Za-z0-9][A-Za-z0-9_.-]{0,63}" maxlength="64"></label><label>工作目录<input id="import-cwd" required><small>相对于项目根目录，如 src 或 .</small></label></div></details><div class="callout"><strong>实际调用</strong><code id="import-command-preview"></code><p>使用原训练入口，收集它的控制台与文件输出。</p></div><details id="import-warnings-box" class="review-notes" open><summary>需要检查的识别结果</summary><ul id="import-warnings"></ul></details>
-        <details class="advanced"><summary>入口命令与参数定义</summary><p class="muted">命令每行一个参数，不需要写 JSON；例如 python、-u、main.py 分别写一行。</p><label>启动命令<textarea id="import-command" rows="4" spellcheck="false"></textarea></label><div class="section-title"><h3>参数与命令行选项</h3><button id="import-add-parameter" class="subtle" type="button">添加参数</button></div><p class="muted">参数名对应实验表单；命令行选项如 --dataset。布尔开关请选“为真时传入”或“为假时传入”。</p><div id="import-parameter-definitions"></div></details><h3>固定参数</h3><p class="muted">所有实验共用。数据目录、输出目录和分配的 GPU 会在运行时替换。</p><div id="import-fixed-fields" class="form-grid parameter-grid"></div><h3>实验配置</h3><p class="muted">每套配置分别保存。可以复制一份，修改学习率、轮数或随机种子。</p><div class="input-action"><select id="import-experiment" aria-label="选择实验配置"></select><button id="import-add-experiment" type="button" class="subtle">复制为新配置</button><button id="import-delete-experiment" type="button" class="subtle">删除此配置</button></div><div class="form-grid"><label>配置名称<input id="import-experiment-name" required maxlength="200"></label><label>配置标识<input id="import-experiment-id" required pattern="[A-Za-z0-9][A-Za-z0-9_.-]{0,63}" maxlength="64"></label></div><div id="import-param-fields" class="form-grid parameter-grid"></div>
-        </section><section data-import-section="data" hidden><div class="section-title"><h3>数据与运行环境</h3><button id="import-add-asset" type="button" class="subtle">添加数据目录</button></div><div id="import-assets" class="asset-fields"></div><div class="form-grid"><label>需要检查的 Python 模块<textarea id="import-modules" rows="3" placeholder="每行一个模块，例如 scipy"></textarea><small>从源码静态提取，请核对模块名称。</small></label><label>额外安装的依赖<textarea id="import-requirements" rows="3" placeholder="每行一个，例如 scipy==1.15.3"></textarea><small>节点首次安装时从现有环境扩展，填写固定版本更易复现。</small></label></div><h3>默认实验资源预算</h3><div id="import-resource-fields" class="form-grid parameter-grid"></div><div class="callout"><strong id="import-resume-status"></strong><p>仅调用算法已有的续训入口。</p></div></section><section data-import-section="metrics" hidden>
-        <details class="advanced" open><summary>指标提取 · 用日志样例配置曲线</summary><p class="muted">将日志中的轮次替换为 {step}，指标数字替换为 {loss}、{ndcg} 等名称。无需编写正则表达式。</p><label>原始日志样例<textarea id="import-sample-log" rows="3" placeholder="epoch: 10, loss: 0.25" spellcheck="false"></textarea></label><div class="actions"><button id="import-metric-simple" type="button" class="subtle">添加常用 loss 模板</button><button id="import-metric-sasrec" type="button" class="subtle">添加 SASRec 评估模板</button><button id="import-metric-add" type="button" class="subtle">添加自定义规则</button><button id="import-metric-test" type="button" class="subtle">测试日志匹配</button></div><div id="import-metric-rules"></div><p id="import-metric-feedback" class="inline-feedback" role="status" hidden></p></details>
-        <details class="advanced"><summary>AI 辅助检查导入配置</summary><p class="muted">使用设置中配置的模型。点击分析会发送当前配置、目录结构和所填日志；勾选后还会发送入口源码片段，数据文件不会发送。建议先预览，再应用到草稿。</p><label>补充说明<textarea id="import-ai-instructions" rows="3" placeholder="例如：SASRec 推荐算法，需要记录验证和测试的 NDCG、HR，数据集由 dataset 参数选择。"></textarea></label><label class="checkbox-label"><input id="import-ai-source" type="checkbox">允许发送入口源码片段以理解参数和日志</label><div class="actions"><button id="import-ai-assist" type="button" class="subtle">分析并生成建议</button><button id="import-ai-settings" type="button" class="text-button">配置 AI 服务 →</button></div><p id="import-ai-feedback" class="inline-feedback" role="status" hidden></p><div id="import-ai-preview" hidden><p id="import-ai-summary"></p><ul id="import-ai-warnings"></ul><div id="import-ai-changes" class="ai-changes"></div><button id="import-ai-apply" type="button">应用建议到草稿</button></div></details>
-        <details class="advanced"><summary>高级：完整 JSON 配置</summary><p class="muted">这里修改完整配置，点击“应用 JSON 修改”后，上方表单会更新。</p><label>项目配置<textarea id="import-project-json" rows="12" spellcheck="false"></textarea></label><label>Harness 配置<textarea id="import-harness-json" rows="16" spellcheck="false"></textarea></label><label>全部实验配置（数组）<textarea id="import-experiments-json" rows="12" spellcheck="false"></textarea></label><button id="import-apply-json" type="button" class="subtle">应用 JSON 修改</button><p id="import-json-feedback" class="inline-feedback" role="status" hidden></p></details>
-        </section><section data-import-section="publish" hidden><dl id="import-publish-summary" class="project-info"></dl><details class="advanced" open><summary>将要分发的文件</summary><p id="import-file-summary"></p><p class="muted">保存草稿后更新文件清单。</p><div class="file-preview" id="import-file-preview"></div></details><label class="checkbox-label"><input id="import-reviewed" type="checkbox" required> 我已核对入口、数据和依赖，允许节点安装此项目并调用它的原入口。</label></section><div class="actions project-sticky-actions"><button id="import-back" type="button" class="subtle">上一步</button><button id="import-next" type="button">下一步</button><button id="import-publish" hidden>保存并加入项目库</button><button id="import-save" type="button" class="subtle">保存草稿</button></div>
-      </form>
-    </div></section></dialog>
-  <section class="page-view" data-page="experiments" hidden><section class="card"><div class="section-title"><h2>实验记录</h2><div class="actions compact"><button data-go="projects">创建实验</button><button id="jobs-manage-tags" class="subtle">管理标签</button><button id="export" class="subtle">导出结果 CSV</button><button id="export-markdown" class="subtle">导出 Markdown</button></div></div>
-    <div class="record-filters"><input id="filter" type="search" placeholder="搜索名称、算法、实验组、节点或标签" aria-label="搜索实验"><select id="jobs-status-filter" aria-label="按状态筛选实验"><option value="">全部状态</option><option value="queued">排队中</option><option value="assigned">已分配</option><option value="preparing">准备资源</option><option value="ready">离线就绪</option><option value="starting">启动中</option><option value="running">运行中</option><option value="recovery">失联与接管</option><option value="succeeded">已完成</option><option value="failed">失败</option><option value="interrupted">已中断</option><option value="paused">已保存停止</option><option value="canceled">已取消</option></select><select id="jobs-tag-filter" aria-label="按标签筛选实验"><option value="">全部标签</option></select></div>
-    <div id="jobs-scroll" class="table-wrap record-scroll" tabindex="0" role="region" aria-label="实验记录列表"><table><thead><tr><th>实验 / 分组 / 标签</th><th>状态</th><th>节点</th><th>创建时间</th><th>完成 / 停止时间</th><th>累计运行</th><th>最近指标</th></tr></thead><tbody id="jobs"></tbody></table></div><p id="empty" class="muted">还没有实验。先到“算法项目”导入项目并分发，再选择配置创建实验。</p><nav class="record-pagination" aria-label="列表分页"><span id="jobs-page-summary" role="status" aria-live="polite"></span><div class="pagination-controls"><label>每页<select id="jobs-page-size"><option value="10">10 条 / 页</option><option value="20" selected>20 条 / 页</option><option value="50">50 条 / 页</option><option value="100">100 条 / 页</option></select></label><button id="jobs-first" type="button" class="subtle">首页</button><button id="jobs-prev" type="button" class="subtle">上一页</button><label>第<input id="jobs-page" type="number" min="1" step="1" value="1" aria-label="跳转页码">页</label><button id="jobs-next" type="button" class="subtle">下一页</button><button id="jobs-last" type="button" class="subtle">末页</button></div></nav></section>
+
+  <dialog id="import-dialog" class="workspace-dialog import-dialog" aria-labelledby="import-title">
+    <section id="import-wizard">
+      <div class="section-title"><div><h2 id="import-title">导入算法项目</h2><p id="import-step-description" class="muted"></p></div><button id="import-close" type="button" class="subtle">关闭并保留进度</button></div>
+      <div class="import-step-tabs" role="tablist" aria-label="导入流程"><button id="import-step-source" type="button" role="tab">1 · 文件夹</button><button id="import-step-parameters" type="button" role="tab">2 · 入口与参数</button><button id="import-step-data" type="button" role="tab">3 · 数据与环境</button><button id="import-step-metrics" type="button" role="tab">4 · 指标采集</button><button id="import-step-publish" type="button" role="tab">5 · 检查与发布</button></div>
+      <p id="import-status" class="progress-message" role="status" hidden></p>
+      <div class="import-dialog-body">
+        <section data-import-section="source">
+          <form id="import-source-form">
+            <label>算法项目根目录<div class="input-action"><input id="import-source" required placeholder="例如 E:\PythonProjects\SASRec_Original"><button id="import-browse" type="button" class="subtle">选择文件夹</button></div><small>选择包含原入口和代码的整个项目目录。</small></label>
+            <p class="muted">读取后可依次检查参数、数据和指标。原始项目文件保留。</p>
+            <button id="import-discover">读取入口和参数</button>
+            <button id="import-source-continue" type="button" class="subtle" hidden>继续配置当前草稿</button>
+          </form>
+        </section>
+        <form id="import-review-form" novalidate hidden>
+          <section data-import-section="parameters" hidden>
+            <div class="form-grid">
+              <label>项目名称<input id="import-name" required maxlength="200"></label>
+              <label>识别到的训练入口<select id="import-entry"></select><small>切换入口会重新提取配置，请先确认实际训练入口。</small></label>
+            </div>
+            <details class="advanced"><summary>项目标识与工作目录</summary><div class="form-grid"><label>项目标识<input id="import-project-id" required pattern="[A-Za-z0-9][A-Za-z0-9_.-]{0,63}" maxlength="64"></label><label>工作目录<input id="import-cwd" required><small>相对于项目根目录，如 src 或 .</small></label></div></details>
+            <div class="callout"><strong>实际调用</strong><code id="import-command-preview"></code><p>使用原训练入口，收集它的控制台与文件输出。</p></div>
+            <details id="import-warnings-box" class="review-notes" open><summary>需要检查的识别结果</summary><ul id="import-warnings"></ul></details>
+            <details class="advanced"><summary>入口命令与参数定义</summary><p class="muted">命令每行一个参数，不需要写 JSON；例如 python、-u、main.py 分别写一行。</p><label>启动命令<textarea id="import-command" rows="4" spellcheck="false"></textarea></label><div class="section-title"><h3>参数与命令行选项</h3><button id="import-add-parameter" class="subtle" type="button">添加参数</button></div><p class="muted">参数名对应实验表单；命令行选项如 --dataset。布尔开关请选“为真时传入”或“为假时传入”。</p><div id="import-parameter-definitions"></div></details>
+            <h3>固定参数</h3>
+            <p class="muted">所有实验共用。数据目录、输出目录和分配的 GPU 会在运行时替换。</p>
+            <div id="import-fixed-fields" class="form-grid parameter-grid"></div>
+            <h3>实验配置</h3>
+            <p class="muted">每套配置分别保存。可以复制一份，修改学习率、轮数或随机种子。</p>
+            <div class="input-action"><select id="import-experiment" aria-label="选择实验配置"></select><button id="import-add-experiment" type="button" class="subtle">复制为新配置</button><button id="import-delete-experiment" type="button" class="subtle">删除此配置</button></div>
+            <div class="form-grid"><label>配置名称<input id="import-experiment-name" required maxlength="200"></label><label>配置标识<input id="import-experiment-id" required pattern="[A-Za-z0-9][A-Za-z0-9_.-]{0,63}" maxlength="64"></label></div>
+            <div id="import-param-fields" class="form-grid parameter-grid"></div>
+          </section>
+          <section data-import-section="data" hidden>
+            <div class="section-title"><h3>数据与运行环境</h3><button id="import-add-asset" type="button" class="subtle">添加数据目录</button></div>
+            <div id="import-assets" class="asset-fields"></div>
+            <div class="form-grid">
+              <label>需要检查的 Python 模块<textarea id="import-modules" rows="3" placeholder="每行一个模块，例如 scipy"></textarea><small>从源码静态提取，请核对模块名称。</small></label>
+              <label>额外安装的依赖<textarea id="import-requirements" rows="3" placeholder="每行一个，例如 scipy==1.15.3"></textarea><small>节点首次安装时从现有环境扩展，填写固定版本更易复现。</small></label>
+            </div>
+            <h3>默认实验资源预算</h3>
+            <div id="import-resource-fields" class="form-grid parameter-grid"></div>
+            <div class="callout"><strong id="import-resume-status"></strong><p>仅调用算法已有的续训入口。</p></div>
+          </section>
+          <section data-import-section="metrics" hidden>
+            <details class="advanced" open>
+              <summary>指标提取 · 用日志样例配置曲线</summary>
+              <p class="muted">将日志中的轮次替换为 {step}，指标数字替换为 {loss}、{ndcg} 等名称。无需编写正则表达式。</p>
+              <label>原始日志样例<textarea id="import-sample-log" rows="3" placeholder="epoch: 10, loss: 0.25" spellcheck="false"></textarea></label>
+              <div class="actions"><button id="import-metric-simple" type="button" class="subtle">添加常用 loss 模板</button><button id="import-metric-sasrec" type="button" class="subtle">添加 SASRec 评估模板</button><button id="import-metric-add" type="button" class="subtle">添加自定义规则</button><button id="import-metric-test" type="button" class="subtle">测试日志匹配</button></div>
+              <div id="import-metric-rules"></div>
+              <p id="import-metric-feedback" class="inline-feedback" role="status" hidden></p>
+            </details>
+            <details class="advanced">
+              <summary>AI 辅助检查导入配置</summary>
+              <p class="muted">使用设置中配置的模型。点击分析会发送当前配置、目录结构和所填日志；勾选后还会发送入口源码片段，数据文件不会发送。建议先预览，再应用到草稿。</p>
+              <label>补充说明<textarea id="import-ai-instructions" rows="3" placeholder="例如：SASRec 推荐算法，需要记录验证和测试的 NDCG、HR，数据集由 dataset 参数选择。"></textarea></label>
+              <label class="checkbox-label"><input id="import-ai-source" type="checkbox">允许发送入口源码片段以理解参数和日志</label>
+              <div class="actions"><button id="import-ai-assist" type="button" class="subtle">分析并生成建议</button><button id="import-ai-settings" type="button" class="text-button">配置 AI 服务 →</button></div>
+              <p id="import-ai-feedback" class="inline-feedback" role="status" hidden></p>
+              <div id="import-ai-preview" hidden><p id="import-ai-summary"></p><ul id="import-ai-warnings"></ul><div id="import-ai-changes" class="ai-changes"></div><button id="import-ai-apply" type="button">应用建议到草稿</button></div>
+            </details>
+            <details class="advanced">
+              <summary>高级：完整 JSON 配置</summary>
+              <p class="muted">这里修改完整配置，点击“应用 JSON 修改”后，上方表单会更新。</p>
+              <label>项目配置<textarea id="import-project-json" rows="12" spellcheck="false"></textarea></label>
+              <label>Harness 配置<textarea id="import-harness-json" rows="16" spellcheck="false"></textarea></label>
+              <label>全部实验配置（数组）<textarea id="import-experiments-json" rows="12" spellcheck="false"></textarea></label>
+              <button id="import-apply-json" type="button" class="subtle">应用 JSON 修改</button>
+              <p id="import-json-feedback" class="inline-feedback" role="status" hidden></p>
+            </details>
+          </section>
+          <section data-import-section="publish" hidden>
+            <dl id="import-publish-summary" class="project-info"></dl>
+            <details class="advanced" open><summary>将要分发的文件</summary><p id="import-file-summary"></p><p class="muted">保存草稿后更新文件清单。</p><div class="file-preview" id="import-file-preview"></div></details>
+            <label class="checkbox-label"><input id="import-reviewed" type="checkbox" required> 我已核对入口、数据和依赖，允许节点安装此项目并调用它的原入口。</label>
+          </section>
+          <div class="actions project-sticky-actions"><button id="import-back" type="button" class="subtle">上一步</button><button id="import-next" type="button">下一步</button><button id="import-publish" hidden>保存并加入项目库</button><button id="import-save" type="button" class="subtle">保存草稿</button></div>
+        </form>
+      </div>
+    </section>
+  </dialog>
+
+  <section class="page-view" data-page="experiments" hidden>
+    <section class="card">
+      <div class="section-title"><h2>实验记录</h2><div class="actions compact"><button data-go="projects">创建实验</button><button id="jobs-manage-tags" class="subtle">管理标签</button><button id="export" class="subtle">导出结果 CSV</button><button id="export-markdown" class="subtle">导出 Markdown</button></div></div>
+      <div class="record-filters">
+        <input id="filter" type="search" placeholder="搜索名称、算法、实验组、节点或标签" aria-label="搜索实验">
+        <select id="jobs-status-filter" aria-label="按状态筛选实验"><option value="">全部状态</option><option value="queued">排队中</option><option value="assigned">已分配</option><option value="preparing">准备资源</option><option value="ready">离线就绪</option><option value="starting">启动中</option><option value="running">运行中</option><option value="recovery">失联与接管</option><option value="succeeded">已完成</option><option value="failed">失败</option><option value="interrupted">已中断</option><option value="paused">已保存停止</option><option value="canceled">已取消</option></select>
+        <select id="jobs-tag-filter" aria-label="按标签筛选实验"><option value="">全部标签</option></select>
+      </div>
+      <div id="jobs-scroll" class="table-wrap record-scroll" tabindex="0" role="region" aria-label="实验记录列表"><table><thead><tr><th>实验 / 分组 / 标签</th><th>状态</th><th>节点</th><th>创建时间</th><th>完成 / 停止时间</th><th>累计运行</th><th>最近指标</th></tr></thead><tbody id="jobs"></tbody></table></div>
+      <p id="empty" class="empty-state" hidden>还没有实验。先到“算法项目”导入项目并分发，再选择配置创建实验。</p>
+      <nav class="record-pagination" aria-label="列表分页"><span id="jobs-page-summary" role="status" aria-live="polite"></span><div class="pagination-controls"><label>每页<select id="jobs-page-size"><option value="10">10 条 / 页</option><option value="20" selected>20 条 / 页</option><option value="50">50 条 / 页</option><option value="100">100 条 / 页</option></select></label><button id="jobs-first" type="button" class="subtle">首页</button><button id="jobs-prev" type="button" class="subtle">上一页</button><label>第<input id="jobs-page" type="number" min="1" step="1" value="1" aria-label="跳转页码">页</label><button id="jobs-next" type="button" class="subtle">下一页</button><button id="jobs-last" type="button" class="subtle">末页</button></div></nav>
+    </section>
     <details id="advanced-submit" class="card submit"><summary>高级提交：完整任务定义与参数组合</summary><p class="muted">常规实验从算法项目创建。这里保留任务文件导入、批量参数组合和 CPU 演示。</p><form id="submit-form"><div class="actions"><button id="import-task" type="button" class="subtle">从文件导入任务</button><input id="task-file" type="file" accept=".json,application/json" hidden></div><label>实验定义 <button id="demo-template" type="button" class="text-button">填入演示</button><textarea id="spec" rows="15" spellcheck="false" required></textarea></label><label>参数组合 <span class="muted">留 {} 表示只跑一次</span><textarea id="grid" rows="3" spellcheck="false">{}</textarea></label><p class="muted">例如 {"seed":[42,43]} 会生成两条独立实验。最多一次 256 个组合。</p><button id="submit-button">提交到队列</button></form></details>
-    <section id="detail" class="card" hidden><div class="section-title"><div><span class="eyebrow">RUN DETAILS</span><h2 id="detail-name">实验详情</h2></div><button id="close-detail" class="subtle">关闭</button></div><div id="detail-tags"></div><div id="actions" class="actions"></div><div class="detail-text-heading"><p id="detail-state"></p><button id="copy-detail-state" type="button" class="subtle">复制状态与错误</button></div>
-      <dl class="experiment-timing" aria-label="实验计时"><div class="timing-primary"><dt>累计运行</dt><dd id="detail-elapsed"></dd></div><div><dt>提交时间</dt><dd id="detail-created">—</dd></div><div><dt>首次开始</dt><dd id="detail-started">—</dd></div><div><dt>最近停止 / 结束</dt><dd id="detail-finished">—</dd></div></dl><p id="detail-timing-note" class="muted"></p>
-      <div class="detail-columns"><div><h3>指标变化</h3><select id="metric-select" aria-label="选择指标"></select><canvas id="chart" width="760" height="280" role="img" aria-label="实验指标随训练步数变化的折线图"></canvas><p id="chart-summary" class="muted" aria-live="polite"></p><p class="muted">完整逐步记录保留在节点，可按需提取 metrics.jsonl。</p><div class="detail-text-heading"><h3>最近日志</h3><button id="copy-live-log" type="button" class="subtle" title="复制当前页面显示的最近日志" disabled>复制日志</button></div><p id="runtime-status" class="muted" aria-live="polite"></p><pre id="live-log"></pre><details><summary>运行诊断快照</summary><pre id="runtime-evidence"></pre></details><div id="delivery-status" aria-live="polite"></div><div id="evidence-browser"></div><div id="delivery-migration"></div><h3>已送达文件</h3><div id="artifacts"></div></div><div><details open><summary>执行信息与参数</summary><pre id="detail-spec"></pre></details><details><summary>最近事件</summary><pre id="events"></pre></details></div></div></section>
+    <section id="detail" class="card" hidden>
+      <div class="section-title"><div><span class="eyebrow">RUN DETAILS</span><h2 id="detail-name">实验详情</h2></div><button id="close-detail" class="subtle">关闭</button></div>
+      <div id="detail-tags"></div>
+      <div id="actions" class="actions"></div>
+      <div class="detail-text-heading"><p id="detail-state"></p><button id="copy-detail-state" type="button" class="subtle">复制状态与错误</button></div>
+      <dl class="experiment-timing" aria-label="实验计时"><div class="timing-primary"><dt>累计运行</dt><dd id="detail-elapsed"></dd></div><div><dt>提交时间</dt><dd id="detail-created">—</dd></div><div><dt>首次开始</dt><dd id="detail-started">—</dd></div><div><dt>最近停止 / 结束</dt><dd id="detail-finished">—</dd></div></dl>
+      <p id="detail-timing-note" class="muted"></p>
+      <div class="detail-columns">
+        <div>
+          <h3>指标变化</h3>
+          <select id="metric-select" aria-label="选择指标"></select>
+          <canvas id="chart" width="760" height="280" role="img" aria-label="实验指标随训练步数变化的折线图"></canvas>
+          <p id="chart-summary" class="muted" aria-live="polite"></p>
+          <p class="muted">完整逐步记录保留在节点，可按需提取 metrics.jsonl。</p>
+          <div class="detail-text-heading"><h3>最近日志</h3><button id="copy-live-log" type="button" class="subtle" title="复制当前页面显示的最近日志" disabled>复制日志</button></div>
+          <p id="runtime-status" class="muted" aria-live="polite"></p>
+          <pre id="live-log"></pre>
+          <details><summary>运行诊断快照</summary><pre id="runtime-evidence"></pre></details>
+          <div id="delivery-status" aria-live="polite"></div>
+          <div id="evidence-browser"></div>
+          <div id="delivery-migration"></div>
+          <h3>已送达文件</h3>
+          <div id="artifacts"></div>
+        </div>
+        <div>
+          <details open><summary>执行信息与参数</summary><pre id="detail-spec"></pre></details>
+          <details><summary>最近事件</summary><pre id="events"></pre></details>
+        </div>
+      </div>
+    </section>
   </section>
-  <section class="page-view" data-page="matrices" hidden><section class="card"><div class="section-title"><div><h2>实验矩阵</h2><p class="muted">一个算法 × 多个数据集 × 多组参数。保存方案，一次启动，统一收集结果。</p></div><div class="actions compact"><button id="matrix-new">新建矩阵</button><button id="matrices-manage-tags" class="subtle">管理标签</button><button id="matrix-import" class="subtle">导入配置</button><input id="matrix-file" type="file" accept=".json,application/json" hidden></div></div><div class="record-filters"><input id="matrix-filter" type="search" placeholder="搜索矩阵名称、说明或标签" aria-label="搜索实验矩阵"><select id="matrices-tag-filter" aria-label="按标签筛选矩阵"><option value="">全部标签</option></select></div><div id="matrices-scroll" class="record-scroll" tabindex="0" role="region" aria-label="实验矩阵列表"><div id="matrix-list" class="matrix-list"></div></div><nav class="record-pagination" aria-label="列表分页"><span id="matrices-page-summary" role="status" aria-live="polite"></span><div class="pagination-controls"><label>每页<select id="matrices-page-size"><option value="10" selected>10 条 / 页</option><option value="20">20 条 / 页</option><option value="50">50 条 / 页</option><option value="100">100 条 / 页</option></select></label><button id="matrices-first" type="button" class="subtle">首页</button><button id="matrices-prev" type="button" class="subtle">上一页</button><label>第<input id="matrices-page" type="number" min="1" step="1" value="1" aria-label="跳转页码">页</label><button id="matrices-next" type="button" class="subtle">下一页</button><button id="matrices-last" type="button" class="subtle">末页</button></div></nav></section>
-    <form id="matrix-form" class="card" hidden><div class="section-title"><h2 id="matrix-editor-title">新建实验矩阵</h2><button id="matrix-close" type="button" class="subtle">关闭</button></div><div class="form-grid"><label>矩阵名称<input id="matrix-name" required maxlength="200" placeholder="SASRec · 五个数据集"></label><label>项目与基础实验配置<select id="matrix-template"></select></label></div><label>说明<input id="matrix-description" maxlength="2000" placeholder="本轮实验的目标与备注"></label><h3>基础参数</h3><div id="matrix-base-params" class="form-grid parameter-grid"></div><div class="section-title"><h3>数据集</h3><button id="matrix-add-dataset" type="button" class="subtle">添加数据集</button></div><p class="muted">每行一份数据集，可以覆盖多个参数，例如 dataset、data_dir。使用导入时已包含的数据文件。留空将使用基础配置的数据集。</p><div id="matrix-datasets"></div><div class="section-title"><h3>参数组合</h3><button id="matrix-add-axis" type="button" class="subtle">添加参数维度</button></div><p class="muted">每行一个参数，候选值每行一个。各参数与数据集做笛卡尔积，每批最多 256 次实验。</p><div id="matrix-axes"></div><div id="matrix-tags" class="draft-tags"></div><div id="matrix-resources" class="task-resource-fields"></div><div id="matrix-scheduling" class="scheduling-fields"></div><div class="actions"><button id="matrix-save">保存矩阵</button><button id="matrix-preview" type="button" class="subtle">预览组合与算力</button><button id="matrix-save-start" type="button">保存并一键启动</button><button id="matrix-export-config" type="button" class="subtle">导出配置</button></div><p id="matrix-feedback" class="inline-feedback" role="status" hidden></p><div id="matrix-preview-result" hidden></div></form>
-    <section id="matrix-result" class="card" hidden><div class="section-title"><h2 id="matrix-result-title">矩阵结果</h2><button id="matrix-result-close" type="button" class="subtle">关闭</button></div><p id="matrix-result-summary"></p><div class="actions"><button id="matrix-result-export" type="button">整理并导出 Markdown</button><button id="matrix-result-refresh" type="button" class="subtle">刷新结果</button></div><div id="matrix-result-scroll" class="table-wrap record-scroll" tabindex="0" role="region" aria-label="矩阵实验结果列表"><table><thead><tr><th>实验 / 数据集 / 标签</th><th>状态</th><th>算力机</th><th>创建时间</th><th>完成 / 停止时间</th><th>指标</th></tr></thead><tbody id="matrix-result-jobs"></tbody></table></div><nav class="record-pagination" aria-label="列表分页"><span id="matrix-result-page-summary" role="status" aria-live="polite"></span><div class="pagination-controls"><label>每页<select id="matrix-result-page-size"><option value="10">10 条 / 页</option><option value="20" selected>20 条 / 页</option><option value="50">50 条 / 页</option><option value="100">100 条 / 页</option></select></label><button id="matrix-result-first" type="button" class="subtle">首页</button><button id="matrix-result-prev" type="button" class="subtle">上一页</button><label>第<input id="matrix-result-page" type="number" min="1" step="1" value="1" aria-label="跳转页码">页</label><button id="matrix-result-next" type="button" class="subtle">下一页</button><button id="matrix-result-last" type="button" class="subtle">末页</button></div></nav></section></section>
+
+  <section class="page-view" data-page="matrices" hidden>
+    <section class="card">
+      <div class="section-title"><div><h2>实验矩阵</h2><p class="muted">一个算法 × 多个数据集 × 多组参数。保存方案，一次启动，统一收集结果。</p></div><div class="actions compact"><button id="matrix-new">新建矩阵</button><button id="matrices-manage-tags" class="subtle">管理标签</button><button id="matrix-import" class="subtle">导入配置</button><input id="matrix-file" type="file" accept=".json,application/json" hidden></div></div>
+      <div class="record-filters"><input id="matrix-filter" type="search" placeholder="搜索矩阵名称、说明或标签" aria-label="搜索实验矩阵"><select id="matrices-tag-filter" aria-label="按标签筛选矩阵"><option value="">全部标签</option></select></div>
+      <div id="matrices-scroll" class="record-scroll" tabindex="0" role="region" aria-label="实验矩阵列表"><div id="matrix-list" class="matrix-list"></div></div>
+      <nav class="record-pagination" aria-label="列表分页"><span id="matrices-page-summary" role="status" aria-live="polite"></span><div class="pagination-controls"><label>每页<select id="matrices-page-size"><option value="10" selected>10 条 / 页</option><option value="20">20 条 / 页</option><option value="50">50 条 / 页</option><option value="100">100 条 / 页</option></select></label><button id="matrices-first" type="button" class="subtle">首页</button><button id="matrices-prev" type="button" class="subtle">上一页</button><label>第<input id="matrices-page" type="number" min="1" step="1" value="1" aria-label="跳转页码">页</label><button id="matrices-next" type="button" class="subtle">下一页</button><button id="matrices-last" type="button" class="subtle">末页</button></div></nav>
+    </section>
+    <form id="matrix-form" class="card" hidden>
+      <div class="section-title"><h2 id="matrix-editor-title">新建实验矩阵</h2><button id="matrix-close" type="button" class="subtle">关闭</button></div>
+      <div class="form-grid"><label>矩阵名称<input id="matrix-name" required maxlength="200" placeholder="SASRec · 五个数据集"></label><label>项目与基础实验配置<select id="matrix-template"></select></label></div>
+      <label>说明<input id="matrix-description" maxlength="2000" placeholder="本轮实验的目标与备注"></label>
+      <h3>基础参数</h3>
+      <div id="matrix-base-params" class="form-grid parameter-grid"></div>
+      <div class="section-title"><h3>数据集</h3><button id="matrix-add-dataset" type="button" class="subtle">添加数据集</button></div>
+      <p class="muted">每行一份数据集，可以覆盖多个参数，例如 dataset、data_dir。使用导入时已包含的数据文件。留空将使用基础配置的数据集。</p>
+      <div id="matrix-datasets"></div>
+      <div class="section-title"><h3>参数组合</h3><button id="matrix-add-axis" type="button" class="subtle">添加参数维度</button></div>
+      <p class="muted">每行一个参数，候选值每行一个。各参数与数据集做笛卡尔积，每批最多 256 次实验。</p>
+      <div id="matrix-axes"></div>
+      <div id="matrix-tags" class="draft-tags"></div>
+      <div id="matrix-resources" class="task-resource-fields"></div>
+      <div id="matrix-scheduling" class="scheduling-fields"></div>
+      <div class="actions"><button id="matrix-save">保存矩阵</button><button id="matrix-preview" type="button" class="subtle">预览组合与算力</button><button id="matrix-save-start" type="button">保存并一键启动</button><button id="matrix-export-config" type="button" class="subtle">导出配置</button></div>
+      <p id="matrix-feedback" class="inline-feedback" role="status" hidden></p>
+      <div id="matrix-preview-result" hidden></div>
+    </form>
+    <section id="matrix-result" class="card" hidden>
+      <div class="section-title"><h2 id="matrix-result-title">矩阵结果</h2><button id="matrix-result-close" type="button" class="subtle">关闭</button></div>
+      <p id="matrix-result-summary"></p>
+      <div class="actions"><button id="matrix-result-export" type="button">整理并导出 Markdown</button><button id="matrix-result-refresh" type="button" class="subtle">刷新结果</button></div>
+      <div id="matrix-result-scroll" class="table-wrap record-scroll" tabindex="0" role="region" aria-label="矩阵实验结果列表"><table><thead><tr><th>实验 / 数据集 / 标签</th><th>状态</th><th>算力机</th><th>创建时间</th><th>完成 / 停止时间</th><th>指标</th></tr></thead><tbody id="matrix-result-jobs"></tbody></table></div>
+      <nav class="record-pagination" aria-label="列表分页"><span id="matrix-result-page-summary" role="status" aria-live="polite"></span><div class="pagination-controls"><label>每页<select id="matrix-result-page-size"><option value="10">10 条 / 页</option><option value="20" selected>20 条 / 页</option><option value="50">50 条 / 页</option><option value="100">100 条 / 页</option></select></label><button id="matrix-result-first" type="button" class="subtle">首页</button><button id="matrix-result-prev" type="button" class="subtle">上一页</button><label>第<input id="matrix-result-page" type="number" min="1" step="1" value="1" aria-label="跳转页码">页</label><button id="matrix-result-next" type="button" class="subtle">下一页</button><button id="matrix-result-last" type="button" class="subtle">末页</button></div></nav>
+    </section>
+  </section>
+
   <section class="page-view" data-page="settings" hidden>
-    <section class="card center-settings"><div class="section-title"><div><span class="eyebrow">WORKSPACE</span><h2 id="center-current">多主控工作空间</h2></div><span class="badge">Center</span></div><p id="center-sync-state" class="muted" role="status">读取连接状态…</p>
+    <section class="card center-settings">
+      <div class="section-title"><div><span class="eyebrow">WORKSPACE</span><h2 id="center-current">多主控工作空间</h2></div><span class="badge">Center</span></div>
+      <p id="center-sync-state" class="muted" role="status">读取连接状态…</p>
       <form id="center-name-form" class="input-action"><input id="center-name" required maxlength="80" aria-label="本机主控名称" placeholder="例如 5070 Ti"><button class="subtle">保存名称</button></form>
       <form id="center-create-form" class="inset-form"><h3>连接另一台 Center</h3><div class="form-grid"><label>另一台主控名称<input id="center-peer-name" required maxlength="80" placeholder="例如 ROG 5070"></label><label>此主控的可访问地址<input id="center-export-url" type="url" required placeholder="http://5070ti-ip:8765"></label></div><button>创建并复制 Center 凭证</button></form>
       <div id="center-code-box" class="callout" hidden><label>连接凭证<textarea id="center-code" readonly rows="3" spellcheck="false"></textarea></label><button id="center-code-copy" class="subtle">再次复制</button><p>凭证允许访问整个工作空间，仅交给你自己的电脑。</p></div>
       <form id="center-join-form" class="inset-form"><h3>接入已有工作空间</h3><label>粘贴 Center 连接凭证<textarea id="center-credential" required rows="3" spellcheck="false" autocomplete="off" placeholder="exlab://connect/…"></textarea></label><label>本机可访问地址<input id="center-own-url" type="url" required placeholder="http://rog-ip:8765"><small>算力端会在交接后连接此地址。</small></label><p class="muted">首次接入使用空数据目录。连接后可操作原主控，并自动同步项目、实验与结果。</p><button id="center-join">连接工作空间</button></form>
-      <div class="actions"><button id="center-sync" class="subtle" hidden>立即同步副本</button><button id="center-promote" hidden>由本机接管调度</button></div><div id="center-devices" class="overview-list"></div>
-    </section><section class="card"><h2>管理中心</h2><dl class="settings-list"><dt>当前访问地址</dt><dd id="settings-address"></dd><dt>本机导入</dt><dd id="settings-local">检测中</dd><dt>配对凭证</dt><dd>在“算力”中为每台机器分别创建，也可以直接复制到 Worker。</dd></dl><button data-go="compute" class="subtle">管理算力机</button><a class="settings-entry" href="/mobile-access"><span class="settings-entry-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10 5h4M11 18h2"/></svg></span><span><strong>移动端</strong><small>配对手机 · ExLab Monitor</small></span><span class="settings-entry-arrow" aria-hidden="true">›</span></a></section><section class="card"><h2>AI 辅助（可选）</h2><p class="muted">配置 DeepSeek 或其他 OpenAI 兼容服务，用于导入建议、工具调用和自主规划。规则导入、算力分配和结果导出无需 AI。</p><form id="ai-settings-form"><label class="checkbox-label"><input id="ai-enabled" type="checkbox">启用 AI 辅助</label><div class="form-grid"><label>API 地址<input id="ai-base-url" type="url" required value="https://api.deepseek.com" placeholder="https://api.deepseek.com"></label><label>API 协议<select id="ai-api-mode"><option value="chat_completions">Chat Completions 兼容接口</option><option value="responses">OpenAI Responses（含工具调用）</option></select></label><label>模型名称<input id="ai-model" required value="deepseek-flash" placeholder="deepseek-flash"></label></div><label>API Key<input id="ai-api-key" type="password" autocomplete="new-password" placeholder="填写后保存在管理端；留空保留已有密钥"><small id="ai-key-status">尚未读取配置</small></label><label class="checkbox-label"><input id="ai-clear-key" type="checkbox">清除已保存的密钥</label><div class="actions"><button id="ai-save">保存设置</button><button id="ai-test" type="button" class="subtle">保存并测试连接</button></div><p id="ai-settings-feedback" class="inline-feedback" role="status" hidden></p></form></section><section class="card"><h2>启动与资源</h2><dl class="settings-list"><dt>当前数据目录</dt><dd id="settings-data-root">进入设置后读取</dd></dl><button id="desktop-settings-open" class="subtle" type="button" disabled>桌面设置 · 迁移数据、开机自启与自动更新</button><p id="desktop-settings-feedback" class="muted" role="status">请在 Center 本机打开桌面设置。</p><div class="help-grid"><div><h3>停用与后台</h3><p>关闭窗口后继续后台运行。在桌面状态窗口或托盘点击“停用并释放资源”，保存并停止本机实验；点击启用即可恢复。开机自启（登录 Windows 后）与自动更新可通过上方“桌面设置”或托盘的设置入口调整。</p></div><div><h3>管理端暂时离线</h3><p>节点已准备好的任务可继续运行，恢复连接后会补传结果。停止请求需要节点在线接收。</p></div><div><h3>项目与配置</h3><p>原算法源码保持独立。导入时生成外置配置和版本快照，再由节点下载、安装和执行。</p></div></div></section></section>
+      <div class="actions"><button id="center-sync" class="subtle" hidden>立即同步副本</button><button id="center-promote" hidden>由本机接管调度</button></div>
+      <div id="center-devices" class="overview-list"></div>
+    </section>
+    <section class="card">
+      <h2>外观</h2>
+      <p class="muted">浅色与深色两套配色都按同一套对比度校验过；选择“跟随系统”时会随 Windows 的外观设置自动切换。</p>
+      <div class="actions" role="group" aria-label="外观"><button type="button" class="subtle" data-theme-choice="light">浅色</button><button type="button" class="subtle" data-theme-choice="dark">深色</button><button type="button" class="subtle" data-theme-choice="system">跟随系统</button></div>
+    </section>
+    <section class="card">
+      <h2>管理中心</h2>
+      <dl class="settings-list"><dt>当前访问地址</dt><dd id="settings-address"></dd><dt>本机导入</dt><dd id="settings-local">检测中</dd><dt>配对凭证</dt><dd>在“算力”中为每台机器分别创建，也可以直接复制到 Worker。</dd></dl>
+      <button data-go="compute" class="subtle">管理算力机</button>
+      <a class="settings-entry" href="/mobile-access"><span class="settings-entry-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10 5h4M11 18h2"/></svg></span><span><strong>移动端</strong><small>配对手机 · ExLab Monitor</small></span><span class="settings-entry-arrow" aria-hidden="true">›</span></a>
+    </section>
+    <section class="card">
+      <h2>AI 辅助（可选）</h2>
+      <p class="muted">配置 DeepSeek 或其他 OpenAI 兼容服务，用于导入建议、工具调用和自主规划。规则导入、算力分配和结果导出无需 AI。</p>
+      <form id="ai-settings-form">
+        <label class="checkbox-label"><input id="ai-enabled" type="checkbox">启用 AI 辅助</label>
+        <div class="form-grid"><label>API 地址<input id="ai-base-url" type="url" required value="https://api.deepseek.com" placeholder="https://api.deepseek.com"></label><label>API 协议<select id="ai-api-mode"><option value="chat_completions">Chat Completions 兼容接口</option><option value="responses">OpenAI Responses（含工具调用）</option></select></label><label>模型名称<input id="ai-model" required value="deepseek-flash" placeholder="deepseek-flash"></label></div>
+        <label>API Key<input id="ai-api-key" type="password" autocomplete="new-password" placeholder="填写后保存在管理端；留空保留已有密钥"><small id="ai-key-status">尚未读取配置</small></label>
+        <label class="checkbox-label"><input id="ai-clear-key" type="checkbox">清除已保存的密钥</label>
+        <div class="actions"><button id="ai-save">保存设置</button><button id="ai-test" type="button" class="subtle">保存并测试连接</button></div>
+        <p id="ai-settings-feedback" class="inline-feedback" role="status" hidden></p>
+      </form>
+    </section>
+    <section class="card">
+      <h2>启动与资源</h2>
+      <dl class="settings-list"><dt>当前数据目录</dt><dd id="settings-data-root">进入设置后读取</dd></dl>
+      <button id="desktop-settings-open" class="subtle" type="button" disabled>桌面设置 · 迁移数据、开机自启与自动更新</button>
+      <p id="desktop-settings-feedback" class="muted" role="status">请在 Center 本机打开桌面设置。</p>
+      <div class="help-grid">
+        <div><h3>停用与后台</h3><p>关闭窗口后继续后台运行。在桌面状态窗口或托盘点击“停用并释放资源”，保存并停止本机实验；点击启用即可恢复。开机自启（登录 Windows 后）与自动更新可通过上方“桌面设置”或托盘的设置入口调整。</p></div>
+        <div><h3>管理端暂时离线</h3><p>节点已准备好的任务可继续运行，恢复连接后会补传结果。停止请求需要节点在线接收。</p></div>
+        <div><h3>项目与配置</h3><p>原算法源码保持独立。导入时生成外置配置和版本快照，再由节点下载、安装和执行。</p></div>
+      </div>
+    </section>
+  </section>
 
   <dialog id="tag-manager" class="workspace-dialog" aria-labelledby="tag-manager-title">
     <div class="section-title"><h2 id="tag-manager-title">标签管理</h2><button id="tag-manager-close" type="button" class="subtle">关闭</button></div>
     <p class="muted">实验记录和实验矩阵共用这些标签。修改名称和颜色后，关联记录同步更新。</p>
-    <form id="tag-form" class="tag-form"><label>标签名称<input id="tag-name" required maxlength="40" placeholder="例如 基线、待分析、论文实验"></label><label>颜色<input id="tag-color" type="color" value="#246657" aria-label="标签颜色"></label><button id="tag-save">创建标签</button><button id="tag-edit-cancel" type="button" class="subtle" hidden>取消编辑</button></form>
-    <p id="tag-manager-feedback" class="inline-feedback" role="status" hidden></p><input id="tag-manager-search" type="search" placeholder="搜索标签" aria-label="搜索标签"><div id="tag-manager-list" class="tag-manager-list"></div>
+    <form id="tag-form" class="tag-form"><label>标签名称<input id="tag-name" required maxlength="40" placeholder="例如 基线、待分析、论文实验"></label><label>颜色<input id="tag-color" type="color" value="#16756a" aria-label="标签颜色"></label><button id="tag-save">创建标签</button><button id="tag-edit-cancel" type="button" class="subtle" hidden>取消编辑</button></form>
+    <p id="tag-manager-feedback" class="inline-feedback" role="status" hidden></p>
+    <input id="tag-manager-search" type="search" placeholder="搜索标签" aria-label="搜索标签">
+    <div id="tag-manager-list" class="tag-manager-list"></div>
   </dialog>
   <dialog id="tag-picker" class="workspace-dialog" aria-labelledby="tag-picker-title">
     <div class="section-title"><h2 id="tag-picker-title">记录标签</h2><button id="tag-picker-close" type="button" class="subtle">取消</button></div>
@@ -73,14 +399,57 @@
   </dialog>
   <dialog id="node-template-dialog" class="workspace-dialog template-dialog" aria-labelledby="node-template-title">
     <div class="section-title"><div><h2 id="node-template-title">从模板创建实验</h2><p class="muted">选择模板，调整本次参数与资源，再提交实验或转为批量矩阵。</p></div><button id="node-template-close" type="button" class="subtle">关闭</button></div>
-    <div class="template-workspace"><aside class="template-browser"><input id="node-template-search" type="search" placeholder="搜索模板、算法或参数" aria-label="搜索节点任务模板"><p id="node-template-count" class="muted"></p><div id="node-template-list" class="template-list"></div></aside>
-      <form id="node-template-form" class="template-editor"><h3 id="node-template-selected"></h3><p id="node-template-origin" class="muted"></p><p id="node-template-status" class="resource-sync"></p><label>本次实验名称<input id="node-template-name" required maxlength="200"></label>
-        <div class="section-title"><h3>本次实验参数</h3><button id="node-template-reset" type="button" class="subtle">恢复模板配置</button></div><div id="node-template-params" class="form-grid parameter-grid"></div>
+    <div class="template-workspace">
+      <aside class="template-browser"><input id="node-template-search" type="search" placeholder="搜索模板、算法或参数" aria-label="搜索节点任务模板"><p id="node-template-count" class="muted"></p><div id="node-template-list" class="template-list"></div></aside>
+      <form id="node-template-form" class="template-editor">
+        <h3 id="node-template-selected"></h3>
+        <p id="node-template-origin" class="muted"></p>
+        <p id="node-template-status" class="resource-sync"></p>
+        <label>本次实验名称<input id="node-template-name" required maxlength="200"></label>
+        <div class="section-title"><h3>本次实验参数</h3><button id="node-template-reset" type="button" class="subtle">恢复模板配置</button></div>
+        <div id="node-template-params" class="form-grid parameter-grid"></div>
         <details class="advanced"><summary>高级：参数 JSON</summary><textarea id="node-template-params-json" rows="7" spellcheck="false" aria-label="本次实验参数 JSON"></textarea></details>
-        <div id="node-template-resources" class="task-resource-fields"></div><div id="node-template-scheduling" class="scheduling-fields"></div><div id="node-template-tags" class="draft-tags"></div><details class="advanced"><summary>查看模板执行信息</summary><pre id="node-template-spec"></pre></details>
-        <p id="node-template-feedback" class="inline-feedback" role="status" hidden></p><div id="node-template-preview-result" aria-live="polite"></div><div class="actions template-submit-actions"><button id="node-template-submit">提交实验</button><button id="node-template-preview" type="button" class="subtle">预览算力分配</button><button id="node-template-matrix" type="button" class="subtle">转为实验矩阵</button></div>
+        <div id="node-template-resources" class="task-resource-fields"></div>
+        <div id="node-template-scheduling" class="scheduling-fields"></div>
+        <div id="node-template-tags" class="draft-tags"></div>
+        <details class="advanced"><summary>查看模板执行信息</summary><pre id="node-template-spec"></pre></details>
+        <p id="node-template-feedback" class="inline-feedback" role="status" hidden></p>
+        <div id="node-template-preview-result" aria-live="polite"></div>
+        <div class="actions template-submit-actions"><button id="node-template-submit">提交实验</button><button id="node-template-preview" type="button" class="subtle">预览算力分配</button><button id="node-template-matrix" type="button" class="subtle">转为实验矩阵</button></div>
       </form>
     </div>
   </dialog>
-</div><footer>ExLab · Center / Worker / Monitor</footer></main></div><script src="/runtime.js" defer></script>
-<script src="/timing.js" defer></script><script src="/records.js" defer></script><script src="/templates.js" defer></script><script src="/projects.js" defer></script><script src="/delivery.js" defer></script><script src="/compute.js" defer></script><script src="/autonomy.js" defer></script><script src="/app.js" defer></script><script src="/connections.js" defer></script></body></html>
+  <dialog id="shortcuts-dialog" class="workspace-dialog shortcuts-dialog" aria-labelledby="shortcuts-title">
+    <div class="section-title"><h2 id="shortcuts-title">键盘快捷键</h2><button id="shortcuts-close" type="button" class="subtle">关闭</button></div>
+    <dl class="shortcut-list">
+      <dt><kbd>1</kbd>–<kbd>6</kbd></dt><dd>切换到总览、实验、实验矩阵、算力、算法项目、设置</dd>
+      <dt><kbd>/</kbd></dt><dd>聚焦当前页面的搜索框</dd>
+      <dt><kbd>?</kbd></dt><dd>打开这份说明</dd>
+      <dt><kbd>Esc</kbd></dt><dd>关闭打开的窗口或对话框</dd>
+      <dt><kbd>Enter</kbd></dt><dd>打开选中的实验、矩阵或项目</dd>
+    </dl>
+  </dialog>
+  <dialog id="confirm-dialog" class="workspace-dialog confirm-dialog" aria-labelledby="confirm-title">
+    <form id="confirm-form" method="dialog">
+      <h2 id="confirm-title">确认操作</h2>
+      <p id="confirm-message" class="confirm-message"></p>
+      <label id="confirm-input-label" class="confirm-input-label" hidden><span id="confirm-input-text">名称</span><input id="confirm-input" type="text" maxlength="200" autocomplete="off"></label>
+      <div class="actions confirm-actions"><button id="confirm-cancel" type="button" class="subtle">取消</button><button id="confirm-accept" type="submit" value="confirm">确认</button></div>
+    </form>
+  </dialog>
+</div>
+<footer>ExLab · Center / Worker / Monitor</footer>
+</main>
+</div>
+<script src="/runtime.js" defer></script>
+<script src="/timing.js" defer></script>
+<script src="/records.js" defer></script>
+<script src="/templates.js" defer></script>
+<script src="/projects.js" defer></script>
+<script src="/delivery.js" defer></script>
+<script src="/compute.js" defer></script>
+<script src="/autonomy.js" defer></script>
+<script src="/app.js" defer></script>
+<script src="/connections.js" defer></script>
+</body>
+</html>

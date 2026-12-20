@@ -8,33 +8,37 @@ using System.Windows.Forms;
 namespace ExperimentManagerDesktop {
     sealed class WorkerGpuForm : IconForm {
         readonly Func<string,string[],Task<Dictionary<string,object>>> command;
-        readonly ListView cards=new ListView {Dock=DockStyle.Fill,View=View.Details,FullRowSelect=true,MultiSelect=false,HideSelection=false};
-        readonly Label feedback=new Label {AutoSize=true,MaximumSize=new Size(760,0),Text="正在读取本机显卡…"};
-        readonly Button enable=new Button {Text="验证并启用",AutoSize=true,Enabled=false};
-        readonly Button refresh=new Button {Text="刷新",AutoSize=true};
+        readonly ListView cards=UiTheme.NewList();
+        readonly Label feedback=UiTheme.NewText("正在读取本机显卡…",760,UiRole.Body);
+        readonly Button enable=UiTheme.NewButton("验证并启用",UiRole.Primary);
+        readonly Button refresh=UiTheme.NewButton("刷新",UiRole.Secondary);
+        readonly UiProgress busyBar=UiTheme.NewProgress(4);
         bool busy;
 
         internal WorkerGpuForm(Func<string,string[],Task<Dictionary<string,object>>> command) {
             this.command=command;
-            Text="Worker · 显卡";Size=new Size(860,500);MinimumSize=new Size(720,420);
-            StartPosition=FormStartPosition.CenterParent;Font=new Font("Microsoft YaHei UI",10);BackColor=Color.White;
-            var layout=new TableLayoutPanel {Dock=DockStyle.Fill,Padding=new Padding(20),ColumnCount=1,RowCount=5};
+            Text="Worker · 显卡";Size=UiTheme.Sz(860,500);MinimumSize=UiTheme.Sz(720,420);
+            StartPosition=FormStartPosition.CenterParent;
+            var layout=new TableLayoutPanel {Dock=DockStyle.Fill,Padding=UiTheme.Pad(UiTheme.Space5),ColumnCount=1,RowCount=6};
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.Controls.Add(new Label {Text="显卡",AutoSize=true,Font=new Font(Font.FontFamily,15,FontStyle.Bold),Margin=new Padding(0,0,0,14)});
-            cards.ShowItemToolTips=true;cards.Columns.Add("显卡",310);cards.Columns.Add("标识",130);cards.Columns.Add("状态",200);
-            layout.Controls.Add(cards);
-            var actions=new FlowLayoutPanel {Dock=DockStyle.Fill,AutoSize=true,Margin=new Padding(0,10,0,6)};
-            WorkerUi.Button(enable,true);WorkerUi.Button(refresh);
-            actions.Controls.Add(enable);actions.Controls.Add(refresh);layout.Controls.Add(actions);
-            layout.Controls.Add(feedback);
-            layout.Controls.Add(new Label {AutoSize=true,MaximumSize=new Size(760,0),Margin=new Padding(0,12,0,0),
-                Text="验证需要显卡空闲；并发与资源限额在主控中设置。"});
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.Controls.Add(UiTheme.NewHeading("显卡",760),0,0);
+            cards.ShowItemToolTips=true;
+            cards.Columns.Add("显卡",UiTheme.Px(310));cards.Columns.Add("标识",UiTheme.Px(130));cards.Columns.Add("状态",UiTheme.Px(200));
+            layout.Controls.Add(cards,0,1);
+            var actions=UiTheme.NewRow(760);actions.Dock=DockStyle.Fill;actions.Margin=UiTheme.Pad(0,UiTheme.Space3,0,UiTheme.Space2);
+            actions.Controls.Add(enable);actions.Controls.Add(refresh);layout.Controls.Add(actions,0,2);
+            busyBar.Visible=false;busyBar.Marquee=true;layout.Controls.Add(busyBar,0,3);
+            layout.Controls.Add(feedback,0,4);
+            layout.Controls.Add(UiTheme.NewCopy("验证需要显卡空闲；并发与资源限额在主控中设置。",760),0,5);
             Controls.Add(layout);
+            enable.Enabled=false;
+            UiTheme.Apply(this);UiTheme.Watch(this);
             cards.SelectedIndexChanged+=(s,e)=>UpdateSelection();
             refresh.Click+=async(s,e)=>await LoadCards();
             enable.Click+=async(s,e)=>await EnableSelected();
@@ -49,7 +53,7 @@ namespace ExperimentManagerDesktop {
         }
         Dictionary<string,object> Selected {get{return cards.SelectedItems.Count==1?cards.SelectedItems[0].Tag as Dictionary<string,object>:null;}}
         void UpdateSelection(){enable.Enabled=!busy&&CanEnable(Selected);}
-        void SetBusy(bool value){busy=value;cards.Enabled=!value;refresh.Enabled=!value;UpdateSelection();UseWaitCursor=value;}
+        void SetBusy(bool value){busy=value;cards.Enabled=!value;refresh.Enabled=!value;busyBar.Visible=value;UpdateSelection();UseWaitCursor=value;}
         async Task ReadCards() {
             var result=await command("gpu-status",new string[0]);
             object rows;
@@ -65,20 +69,20 @@ namespace ExperimentManagerDesktop {
         }
         async Task LoadCards() {
             if(busy)return;SetBusy(true);
-            try {await ReadCards();feedback.Text=cards.Items.Count==0?"未发现显卡，请检查驱动和运行环境。":"选择未启用的显卡后，点击“验证并启用”。";}
-            catch(Exception ex){feedback.Text=ex.Message;}
+            try {await ReadCards();UiTheme.Show(feedback,cards.Items.Count==0?"未发现显卡，请检查驱动和运行环境。":"选择未启用的显卡后，点击“验证并启用”。",cards.Items.Count==0?UiRole.StatusWarn:UiRole.Body);}
+            catch(Exception ex){UiTheme.ShowError(feedback,ex.Message);}
             finally{SetBusy(false);}
         }
         async Task EnableSelected() {
             var gpu=Selected;if(busy||!CanEnable(gpu))return;
-            string identity=App.Text(gpu,"uuid");SetBusy(true);
-            feedback.Text="正在检查空闲状态、验证 CUDA 并保存设置，请稍候…";
+            string identity=App.Text(gpu,"uuid");SetBusy(true);enable.Text="正在验证…";
+            UiTheme.ShowProgress(feedback,"正在检查空闲状态、验证 CUDA 并保存设置，请稍候…");
             try {
                 var result=await command("gpu-enable",new[]{"--gpu",identity});
-                feedback.Text=App.Text(result,"detail");
-                try{await ReadCards();}catch(Exception ex){feedback.Text+=" 刷新列表失败："+ex.Message;}
-            }catch(Exception ex){feedback.Text=ex.Message;}
-            finally{SetBusy(false);}
+                UiTheme.Show(feedback,App.Text(result,"detail"),App.Text(result,"status")=="failed"?UiRole.StatusDanger:UiRole.StatusOk);
+                try{await ReadCards();}catch(Exception ex){UiTheme.ShowError(feedback,feedback.Text+" 刷新列表失败："+ex.Message);}
+            }catch(Exception ex){UiTheme.ShowError(feedback,ex.Message);}
+            finally{SetBusy(false);enable.Text="验证并启用";}
         }
     }
 }

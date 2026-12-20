@@ -2,11 +2,11 @@
 
 // Keep a copy of each template and each local draft while worker polling continues.
 let nodeTemplateSession=null,nodeTemplateBusy=false;
-function renderNodeTemplates(box,worker){
+function renderNodeTemplates(box,worker,tools){
   const templates=Array.isArray(worker.snapshot?.task_templates)?worker.snapshot.task_templates:[];
   const button=node('button',`任务模板 · ${templates.length}`,'subtle');button.type='button';button.disabled=!templates.length;
   button.title=templates.length?'选择模板并填写实验参数':'节点尚未回报任务模板，请先部署算法项目';
-  button.onclick=()=>openNodeTemplates(worker.id);box.append(button);
+  button.onclick=()=>openNodeTemplates(worker.id);(tools||box).append(button);
 }
 function openNodeTemplates(id){
   const worker=(state.nodes||[]).find(item=>item.id===id),templates=worker?.snapshot?.task_templates;

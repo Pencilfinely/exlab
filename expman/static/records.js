@@ -43,7 +43,7 @@ function filteredMatrices(){
 }
 function tagChip(tag){
   const chip=node('span',undefined,'tag-chip'),dot=node('i');dot.setAttribute('aria-hidden','true');
-  const color=/^#[0-9a-f]{6}$/i.test(tag.color)?tag.color:'#246657';
+  const color=/^#[0-9a-f]{6}$/i.test(tag.color)?tag.color:'#16756a';
   dot.style.backgroundColor=color;chip.style.backgroundColor=color+'12';chip.style.borderColor=color+'40';
   chip.append(dot,node('span',tag.name));return chip;
 }
@@ -95,7 +95,7 @@ async function openTagManager(){
   if(!$('tag-manager').open){resetTagForm();$('tag-manager-search').value='';$('tag-manager').showModal();}
   renderTagManager();try{await fetchTags();renderTagManager();}catch(error){inlineFeedback('tag-manager-feedback',error.message,true);}
 }
-function resetTagForm(){tagEditingId=null;$('tag-name').value='';$('tag-color').value='#246657';$('tag-save').textContent='创建标签';$('tag-edit-cancel').hidden=true;}
+function resetTagForm(){tagEditingId=null;$('tag-name').value='';$('tag-color').value='#16756a';$('tag-save').textContent='创建标签';$('tag-edit-cancel').hidden=true;}
 function renderTagManager(){
   const container=$('tag-manager-list'),search=$('tag-manager-search').value.trim().toLowerCase(),tags=(state.tags||[]).filter(tag=>tag.name.toLowerCase().includes(search));
   container.replaceChildren();container.tagSignature=JSON.stringify((state.tags||[]).map(tag=>[tag.id,tag.name,tag.color]));
@@ -103,7 +103,7 @@ function renderTagManager(){
     const actions=node('div',undefined,'actions compact');
     actions.append(smallButton('编辑',()=>{tagEditingId=tag.id;$('tag-name').value=tag.name;$('tag-color').value=tag.color;$('tag-save').textContent='保存修改';$('tag-edit-cancel').hidden=false;$('tag-name').focus();}),
       smallButton('删除',async event=>{
-        if(!confirm(`删除标签“${tag.name}”？此标签会从所有实验和矩阵中移除，实验和结果仍保留。`))return;
+        if(!await askDialog({title:`删除标签“${tag.name}”`,message:'此标签会从所有实验和矩阵中移除，实验和结果仍保留。',confirmLabel:'删除标签',danger:true}))return;
         const button=event.currentTarget;button.disabled=true;
         try{await api('/api/tags/delete',{id:tag.id});if(tagEditingId===tag.id)resetTagForm();await reloadTaggedRecords();inlineFeedback('tag-manager-feedback','标签已删除。');}
         catch(error){inlineFeedback('tag-manager-feedback',error.message,true);}finally{button.disabled=false;}
