@@ -16,6 +16,9 @@ import tempfile
 import time
 
 
+CHECKPOINT_INTERVAL_SECONDS = 15 * 60
+
+
 def _atomic(path, data):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -165,8 +165,7 @@ else:
         manifest = {"schema_version": 1, "command": ["{python}", "main.py"],
                     "resume": {"supported": True, "command": ["{python}", "main.py", "--resume"],
                                "checkpoint_files": ["state.txt"], "stop": {"file": "request-stop"}}}
-        with patch("expman.harness._CHECKPOINT_SECONDS", .1):
-            self.assertEqual(self.run_manifest(manifest), 1)
+        self.assertEqual(self.run_manifest(manifest), 1)
         self.assertTrue((self.output / "checkpoint.json").is_file())
         self.assertEqual(self.run_manifest(manifest, attempt=2, resume=True), 0)
 

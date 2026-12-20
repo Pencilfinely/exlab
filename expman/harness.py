@@ -26,16 +26,15 @@ import time
 import zipfile
 
 try:
-    from .sdk import Run
+    from .sdk import CHECKPOINT_INTERVAL_SECONDS, Run
 except ImportError:  # Standalone runtime included in portable project bundles.
-    from sdk import Run
+    from sdk import CHECKPOINT_INTERVAL_SECONDS, Run
 
 
 _PLACEHOLDER = re.compile(r"\{(python|workspace|output|params\.[A-Za-z0-9_-]+|assets\.[A-Za-z0-9_.-]+|env\.[A-Za-z0-9_]+)\}")
 _IGNORED = {".git", "__pycache__", ".venv", "venv"}
 _TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool}
 _PIPE_DRAIN_SECONDS = 2.0
-_CHECKPOINT_SECONDS = 300
 
 
 def _relative(value, label, glob=False):
@@ -529,7 +528,8 @@ def execute(manifest, source, run=None):
     child_exited_at = orphan_deadline = None
     last_output = last_file_poll = time.monotonic()
     harness_error = None
-    next_checkpoint = last_output + _CHECKPOINT_SECONDS
+    # Keep the first stable recovery point early, then throttle periodic copies.
+    next_checkpoint = last_output
     candidate = None
     native_stop = resume.get("stop") if resume.get("supported") else None
     try:
@@ -562,7 +562,7 @@ def execute(manifest, source, run=None):
                     if stamp and stamp != published and stamp == candidate:
                         if _publish(run, workspace, resume, metrics.last_step, expected=stamp):
                             published = stamp
-                            next_checkpoint = time.monotonic() + _CHECKPOINT_SECONDS
+                            next_checkpoint = time.monotonic() + CHECKPOINT_INTERVAL_SECONDS
                     candidate = stamp
                 except (OSError, ValueError, RuntimeError) as error:
                     next_checkpoint = now + 30

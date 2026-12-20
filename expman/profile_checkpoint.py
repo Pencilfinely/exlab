@@ -117,11 +117,16 @@ def _load(path):
     # module names without ever falling back to unrestricted pickle loading.
     import torch
     import numpy as np
-    core = np._core if hasattr(np, '_core') else np.core
-    reconstruct = core.multiarray._reconstruct
+    # NumPy 1.26 exposes _core without loading its multiarray submodule.
+    if np.__version__.startswith('1.'):
+        from numpy.core.multiarray import _reconstruct as reconstruct
+    else:
+        from numpy._core.multiarray import _reconstruct as reconstruct
     permitted = [reconstruct, np.ndarray, np.dtype, type(np.dtype('uint32'))]
-    if reconstruct.__module__ == 'numpy._core.multiarray':
-        permitted.append((reconstruct, 'numpy.core.multiarray._reconstruct'))
+    # Both spellings can occur in checkpoints carried between training images.
+    for module in ('numpy.core.multiarray', 'numpy._core.multiarray'):
+        if module != reconstruct.__module__:
+            permitted.append((reconstruct, module + '._reconstruct'))
     with torch.serialization.safe_globals(permitted):
         return torch.load(path, map_location='cpu', weights_only=True)
 

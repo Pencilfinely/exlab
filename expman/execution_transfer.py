@@ -14,10 +14,10 @@ import zipfile
 
 from . import common, worker_database, profile_checkpoint
 from .project_cleanup import owned_path
+from .sdk import CHECKPOINT_INTERVAL_SECONDS
 from .execution_control import CHUNK, MAX_CHECKPOINT, checkpoint
 
 
-NATIVE_INTERVAL = 300
 NATIVE_FILES = ("latest.pt", "progress.json", "selected.pt", "best.pt", "start.json",
                 "execution_identity.json", "amplitude_readout.json")
 
@@ -173,7 +173,7 @@ class ExecutionTransfer:
         if last and not last[1]:
             return
         if (last and record.get("state") == "running" and not record.get("stop_at")
-                and common.now() - json.loads(last[0])["time"] < NATIVE_INTERVAL):
+                and common.now() - json.loads(last[0])["time"] < CHECKPOINT_INTERVAL_SECONDS):
             return
         manifest = common.read_json(output / "checkpoint.json")
         if not manifest:
@@ -186,7 +186,7 @@ class ExecutionTransfer:
                 # Stop transitions bypass the normal cadence for a last snapshot.
                 check = (*identity, record["state"], bool(record.get("stop_at")))
                 if common.now() >= self.next_native_check.get(check, 0):
-                    self.next_native_check[check] = common.now() + min(10, NATIVE_INTERVAL)
+                    self.next_native_check[check] = common.now() + min(10, CHECKPOINT_INTERVAL_SECONDS)
                     self._freeze_native(db, record, output, identity, last)
             return
         source = common.safe_child(output, manifest["path"])

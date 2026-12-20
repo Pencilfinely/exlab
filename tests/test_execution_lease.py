@@ -211,7 +211,7 @@ class LeaseTests(unittest.TestCase):
         def send(endpoint, payload):
             self.assertEqual(endpoint, "/api/execution/checkpoints")
             return self.hub.upload_execution_checkpoint("a", payload)
-        with patch.object(lane, "_request", side_effect=send), patch("expman.execution_transfer.NATIVE_INTERVAL", 0):
+        with patch.object(lane, "_request", side_effect=send), patch("expman.execution_transfer.CHECKPOINT_INTERVAL_SECONDS", 0):
             for step in range(1, 4):
                 (output / "latest.pt").write_bytes(bytes([step]) * 600000)
                 common.atomic_json(output / "progress.json", {"epoch": step})
@@ -247,15 +247,31 @@ class LeaseTests(unittest.TestCase):
                     folder.mkdir(parents=True)
                     (folder / "latest.pt").write_bytes(profile.encode())
                     common.atomic_json(folder / "progress.json", {"epoch": step})
-                    lane._freeze(db, record)
-                    if profile == "YG2":
-                        self.assertEqual(db.execute("SELECT COUNT(*) FROM execution_checkpoint_outbox").fetchone()[0], 1)
-                        lane._freeze(db, dict(record, state="interrupted"))
+                    if profile == "YG1":
+                        first = common.now() - 1000
+                        with patch.object(common, "now", return_value=first):
+                            lane._freeze(db, record)
+                        lane._upload(db, record)
+                        continue
+                    with patch.object(common, "now", return_value=first + 899):
+                        lane._freeze(db, record)
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM execution_checkpoint_outbox").fetchone()[0], 1)
+                    with patch.object(common, "now", return_value=first + 900):
+                        lane._freeze(db, record)
                     lane._upload(db, record)
+                    self.assertEqual(self.hub.job(job)["execution_checkpoints"][0]["manifest"]["step"], 1)
+                    # Stop requests bypass the cooldown. A second call after the exit
+                    # must not repackage a file set that is already confirmed.
+                    (folder / "latest.pt").write_bytes(b"stopping")
+                    common.atomic_json(folder / "progress.json", {"epoch": 2})
+                    lane._freeze(db, dict(record, stop_at=first + 901))
+                    lane._upload(db, record)
+                    lane._freeze(db, dict(record, state="interrupted"))
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM execution_checkpoint_outbox").fetchone()[0], 1)
             copy, = self.hub.job(job)["execution_checkpoints"]
             with zipfile.ZipFile(self.hub.root / "execution-checkpoints" / job / copy["manifest"]["sha256"]) as archive:
                 for profile in ("YG1", "YG2"):
-                    self.assertEqual(archive.read(profile + "/latest.pt"), profile.encode())
+                    self.assertEqual(archive.read(profile + "/latest.pt"), b"stopping" if profile == "YG2" else profile.encode())
             lane._clean_cache(db, job, finished=True)
             self.assertTrue((folder / "latest.pt").exists())
             self.assertFalse(list((agent.root / "execution-cache" / job).iterdir()))
