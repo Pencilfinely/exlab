@@ -219,9 +219,14 @@
     panel.replaceChildren(node('h3','执行状态与续训'));const state=job.execution_state;
     panel.append(node('p',`执行代次 ${job.generation||1} · ${state?.stopped_confirmed?'已确认进程停止':state?.ever_started?'已开始执行':'尚未确认执行状态'}`));
     const checkpoint=state?.checkpoint,backedUp=(job.execution_checkpoints||[]).find(x=>x.manifest.sha256===checkpoint?.sha256&&x.attempt===job.attempt);
+    const adapted=job.recovery?.profile_checkpoint;
     const nativeBackup=(job.execution_checkpoints||[]).find(x=>x.manifest.backup_only&&x.attempt===job.attempt);
     if(['succeeded','canceled'].includes(job.state)){
       if(checkpoint||nativeBackup)panel.append(node('p','实验已结束，中控自动清理断点副本。','muted'));
+    }else if(adapted){
+      const epochs=Object.entries(adapted.epochs).map(([key,value])=>key+' 第 '+value+' 轮').join('、');
+      panel.append(node('p','平台可续训 · '+epochs+' · 中控已校验 '+(adapted.size/1048576).toFixed(1)+' MiB','resource-sync'));
+      if(job.resume_checkpoint?.adapter)panel.append(node('p','已指定第 '+job.resume_checkpoint.source_attempt+' 次执行的断点，接手节点校验后恢复模型、优化器和随机状态。','muted'));
     }else if(nativeBackup){
       const manifest=nativeBackup.manifest;
       panel.append(node('p',`原生断点已备份至中控 · 第 ${manifest.step} 轮 · ${(manifest.size/1048576).toFixed(1)} MiB · 只作备份，换机时仍可能从头运行`,'resource-sync'));
@@ -246,7 +251,7 @@
       if(recovery.can_rebind&&rebuild){
         const enabled=!!recovery.fallback_seconds;
         const form=node('form'),fields=node('div',undefined,'form-grid');
-        form.append(node('h4','允许换节点、换显卡重跑'),fields);
+        form.append(node('h4',adapted?'允许换节点、换显卡续训':'允许换节点、换显卡重跑'),fields);
         const seconds=field(node,fields,'无租约时失联多久接管（秒）',recovery.fallback_seconds||1800,'number');
         seconds.min=30;seconds.max=86400;seconds.required=true;
         form.append(node('p','故障或释放资源后交接时允许更换机器和显卡。有租约时等待租约到期。无租约时旧机器可能继续计算到重连，旧代次回报按历史尝试保留。','muted'));
@@ -273,7 +278,7 @@
         editor.append(form);
       }
       const policy=job.spec.planning||{};
-      const mode=policy.restart_on_loss?'到期后从头重跑':'到期后使用已校验检查点';
+      const mode=adapted?'到期后从平台断点续训':policy.restart_on_loss?'到期后从头重跑':'到期后使用已校验检查点';
       const leaseText=lease?(lease.expired?'执行租约已到期':lease.granted?mode+' · 宽限 '+lease.seconds+' 秒':'已分配租约，等待启动许可'):'当前执行未签发容灾租约';
       panel.append(node('p',leaseText,'resource-sync'));
       if(disconnected&&lease?.remaining_seconds!=null&&!lease.expired)
@@ -294,11 +299,13 @@
       form.onsubmit=async event=>{event.preventDefault();if(save.disabled||!form.reportValidity())return;save.disabled=true;try{const result=await api('/api/planning/queue',{job_id:job.id,priority:Number(priority.value),hold:hold.checked,revision});revision=result.revision;notify('排队策略已保存。');await refresh();}catch(error){notify(error.message);save.disabled=false;}};panel.append(form);
     }
     const owner=(workers||[]).find(x=>x.id===job.node_id),capable=(owner?.snapshot?.capabilities||[]).includes('execution-state-v1');
-    const scheduling=job.spec.scheduling||{},choices=(workers||[]).filter(worker=>worker.id!==job.node_id
+    const scheduling=adapted&&recovery.fallback_seconds?{}:job.spec.scheduling||{};
+    const choices=(workers||[]).filter(worker=>worker.id!==job.node_id
+      &&(!adapted||worker.snapshot?.capabilities?.includes(adapted.adapter))
       &&(!scheduling.node_ids?.length||scheduling.node_ids.includes(worker.id))
       &&(!scheduling.gpu_uuids?.length||(worker.snapshot?.gpus||[]).some(gpu=>scheduling.gpu_uuids.includes(gpu.uuid))));
     if(capable&&choices.length&&job.spec.result_delivery?.mode==='lightweight'&&job.spec.planning?.migrate!==false
-        &&(!state?.ever_started||job.spec.resume_supported===true||job.spec.backend==='demo')&&!['succeeded','canceled'].includes(job.state)){
+        &&(!state?.ever_started||adapted||job.spec.resume_supported===true||job.spec.backend==='demo')&&!['succeeded','canceled'].includes(job.state)){
       const target=select(node,panel,'接手节点',[['','自动选择其他兼容节点'],...choices.map(x=>[x.id,x.display_name||x.id])],'');
       const button=node('button','保存并交接','subtle');button.disabled=['requested','waiting_checkpoint','waiting_capacity'].includes(job.handoff?.status);
       button.onclick=async()=>{button.disabled=true;try{await api('/api/execution/handoff',{job_id:job.id,generation:job.generation||1,target_node_id:target.value||null});notify('交接请求已保存；等待原节点确认停止并完成检查点传输。');await refresh();}catch(error){notify(error.message);button.disabled=false;}};panel.append(button);

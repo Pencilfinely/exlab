@@ -420,7 +420,8 @@ def execute(manifest, source, run=None):
     manifest = validate_manifest(manifest)
     run = run or Run()
     resume = manifest["resume"]
-    if run.resuming and not resume.get("supported"):
+    adapted = run.resuming and not resume.get("supported") and os.environ.get("EXLAB_PROFILE_RESTORE") == "1"
+    if run.resuming and not resume.get("supported") and not adapted:
         raise ValueError("This algorithm has no declared native resume; refusing a fake restart")
     source = Path(source).resolve()
     workspace = run.output / f"work-attempt-{run.attempt}"
@@ -429,7 +430,7 @@ def execute(manifest, source, run=None):
     context = {"python": sys.executable, "workspace": str(workspace), "output": str(run.output),
                "assets": {key: str(path) for key, path in run.assets.items()}, "env": dict(os.environ), "params": {}}
     params = _parameters(manifest, run.params, context)
-    command = _argv(resume["command"] if run.resuming else manifest["command"], manifest, context)
+    command = _argv(resume["command"] if run.resuming and not adapted else manifest["command"], manifest, context)
     environment = dict(os.environ)
     environment["PYTHONUNBUFFERED"] = "1"
     for key, value in manifest["environment"].items():
@@ -437,7 +438,10 @@ def execute(manifest, source, run=None):
             raise ValueError("Invalid environment variable name")
         environment[key] = str(_render(value, context))
     _copy_source(source, workspace)
-    if run.resuming:
+    if adapted:
+        from profile_checkpoint import prepare_attempt
+        prepare_attempt(run, workspace)
+    elif run.resuming:
         _restore(run, workspace, resume)
     for config in manifest["config_files"]:
         path = _safe_path(workspace, config["path"])

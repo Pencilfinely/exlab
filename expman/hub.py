@@ -650,6 +650,11 @@ class Hub(ExecutionControlHubMixin, ComputePolicyHubMixin, ResultHubMixin, Matri
             if action == "resume" and self._project_is_deleted(json.loads(row["spec"])):
                 raise APIError(409, "This project was deleted; import and deploy it again before submitting a new experiment")
             if action == "resume" and json.loads(row["spec"]).get("resume_supported") is False:
+                if (row["state"] in ("interrupted", "paused", "failed")
+                        and self._profile_grant(row["id"], json.loads(row["spec"]))
+                        and self._queue_handoff(row, row["node_id"], "从平台断点恢复")):
+                    self._assign()
+                    return {"id": row["id"], "command_id": row["command_id"], "action": "resume"}
                 raise APIError(409, "This algorithm does not provide configured native resume; submit a new experiment")
             canceled = self.db.execute("UPDATE execution_handoffs SET status='canceled',updated=? WHERE job_id=? AND status IN ('requested','waiting_checkpoint','waiting_capacity')", (now(), row["id"]))
             if canceled.rowcount:
@@ -904,8 +909,12 @@ class Hub(ExecutionControlHubMixin, ComputePolicyHubMixin, ResultHubMixin, Matri
                     if planning.get("restart_on_loss"):
                         continue
                     planning.pop("restart_on_loss", None)
+                resume = (json.loads(row["resume_checkpoint"]) if row["resume_checkpoint"]
+                          else self._adopt_queued_checkpoint(row, spec, capabilities))
+                if resume and resume.get("adapter") and resume["adapter"] not in capabilities:
+                    continue
                 jobs.append({"id": row["id"], "spec": spec, "generation": row["generation"],
-                             "attempt": max(1, row["attempt"]), "resume_checkpoint": json.loads(row["resume_checkpoint"]) if row["resume_checkpoint"] else None,
+                             "attempt": max(1, row["attempt"]), "resume_checkpoint": resume,
                              "timing": json.loads(row["timing"]) if row["timing"] else None,
                              "command_id": row["command_id"], "action": row["action"] if row["command_id"] > row["command_ack"] else None})
                 if seconds:
@@ -1179,8 +1188,10 @@ class Hub(ExecutionControlHubMixin, ComputePolicyHubMixin, ResultHubMixin, Matri
                 (job_id, result["generation"])).fetchone()
             owner = self.db.execute("SELECT last_seen FROM nodes WHERE id=?", (result["node_id"],)).fetchone()
             from .execution_control import portable_restart, restartable
+            adapted = self._profile_grant(job_id, result["spec"]) if result["execution_checkpoints"] else None
             result["recovery"] = {
-                "restart_after_reboot": restartable(result["spec"]),
+                "profile_checkpoint": adapted,
+                "restart_after_reboot": restartable(result["spec"]) and not adapted,
                 "can_rebind": portable_restart(result["spec"]) is not None,
                 "fallback_seconds": self._fallback(job_id),
                 "project_fallback_seconds": self._project_fallback(result["spec"]),

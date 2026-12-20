@@ -1,3 +1,4 @@
+import io
 import json
 import sqlite3
 import time
@@ -6,7 +7,7 @@ import unittest
 from contextlib import closing
 from unittest.mock import patch
 
-from expman import common, execution_lease, lease_guard
+from expman import common, execution_lease, lease_guard, profile_checkpoint
 from expman.agent import Agent
 from expman.__main__ import node_config
 from expman.scheduler import choose_assignment
@@ -110,7 +111,7 @@ class LeaseTests(unittest.TestCase):
         turned_off = {**spec, "planning": {"restart_on_loss": False}}
         self.assertNotIn("lease_seconds", choose_assignment(turned_off, capable_nodes, {})["spec"]["planning"])
 
-    def pinned_job(self, *, project=False):
+    def pinned_job(self, *, project=False, profile=False):
         image = "example@sha256:" + "b" * 64
         repo = "https://example.test/repo.git"
         self.snaps = {}
@@ -125,6 +126,9 @@ class LeaseTests(unittest.TestCase):
                 "command": ["python", "train.py"], "environments": [{"profile": "gpu", "image": image}],
                 "resume_supported": False, "params": {"expected_gpu": "GPU-a", "seed": 7},
                 "scheduling": {"mode": "manual", "node_ids": ["a"], "gpu_uuids": ["GPU-a"]}}
+        if profile:
+            spec.update(command=["python", *profile_checkpoint.HARNESS])
+            spec["params"].update(arm="BX", domain="Beauty")
         if project:
             spec.update(project_bundle_id="c" * 64, experiment_id="trial")
             for node, snap in self.snaps.items():
@@ -255,6 +259,109 @@ class LeaseTests(unittest.TestCase):
             lane._clean_cache(db, job, finished=True)
             self.assertTrue((folder / "latest.pt").exists())
             self.assertFalse(list((agent.root / "execution-cache" / job).iterdir()))
+
+    def profile_backup(self):
+        job = self.pinned_job(project=True, profile=True)
+        digest, bundle = "d" * 64, "c" * 64
+        self.hub.db.execute("INSERT INTO projects(digest,project_id,name,size,created,bundle_id) VALUES (?,?,?,?,?,?)",
+                            (digest, "profiles", "profiles", 1, time.time(), bundle))
+        path = self.hub.root / "projects" / (digest + ".zip")
+        path.parent.mkdir(exist_ok=True)
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("project-manifest.json", json.dumps({"bundle_id": bundle,
+                "harness": {"command": ["train", "{workspace}/run_output"], "resume": {"supported": False}},
+                "files": {"assets/config/Beauty_seal.json": {"sha256": "a"*64}}}))
+            z.writestr("assets/config/matrix.json", json.dumps({"execution_authorized": True,
+                "arms": {"BX": {"seed": 42, "profiles": ["A", "B"], "domain": "Beauty", "backbone": "model"}}}))
+            z.writestr("source/train.py", """latest = out / 'latest.pt'
+if latest.exists():
+    state = torch.load(latest, map_location='cpu')
+    model.load_state_dict(state['model'])
+    opt.load_state_dict(state['optimizer'])
+    e.restore(state['rng'])
+    best_model = state['best_model']
+progress = out / 'progress.json'
+""")
+        payload = io.BytesIO()
+        with zipfile.ZipFile(payload, "w") as z:
+            z.writestr("execution_identity.json", json.dumps({"arm":"BX","domain":"Beauty","backbone":"model",
+                "seed":42,"seal":"a"*64,"gpu":"aaaabbbb-1111-2222-3333-123456789abc"}))
+            z.writestr("A/latest.pt", b"opaque")
+            z.writestr("A/progress.json", '{"epoch": 14}')
+        data = payload.getvalue()
+        self.upload(job, data, manifest=dict(self.manifest(data), path="native-backup.zip", step=14, backup_only=True))
+        return job, data
+
+    def test_profile_recovery_waits_for_capable_worker_and_downloads_before_launch(self):
+        from expman.execution_transfer import prepare_adapter, adapter_folder
+        job, data = self.profile_backup()
+        self.assertEqual(self.hub.job(job)["recovery"]["profile_checkpoint"]["epochs"], {"A":14})
+        self.hub.db.execute("UPDATE nodes SET last_seen=0 WHERE id='a'")
+        self.expire(job)
+        self.hub.poll_execution_leases()
+        self.assertEqual(self.hub.job(job)["handoff"]["status"], "waiting_capacity")
+        self.snaps["b"]["capabilities"].append(profile_checkpoint.CAPABILITY)
+        task, = self.sync("b", snap=self.snaps["b"])["jobs"]
+        self.assertEqual(task["spec"]["params"]["expected_gpu"], "GPU-b")
+        self.assertEqual(task["resume_checkpoint"]["epochs"], {"A":14})
+        self.assertEqual(task["generation"], 2)
+        event, = [e for e in self.hub.job(job)["events"] if e["kind"] == "ownership_transferred"]
+        self.assertFalse(event["data"]["restarted"])
+        config = self.root / "node.json"
+        common.atomic_json(config, node_config("b", "http://127.0.0.1:9", "test", self.root / "b", True))
+        with closing(Agent(config)) as agent:
+            lane = agent.execution_transfer
+            self.assertIsNone(prepare_adapter(agent.root, task))
+            folder = adapter_folder(agent.root, task)
+            folder.mkdir(parents=True)
+            (folder / "checkpoint.partial").write_bytes(data[:7])
+            with patch.object(lane, "_request", side_effect=lambda _, body: self.hub.download_execution_checkpoint("b", body)):
+                lane._restore(agent.db, task)
+            self.assertEqual(prepare_adapter(agent.root, task), folder)
+            self.assertEqual((folder / "checkpoint.zip").read_bytes(), data)
+            self.assertTrue((folder / "profile_checkpoint.py").exists())
+            self.assertFalse((agent.root / "runs" / job / "checkpoint.json").exists())
+            agent.online = True
+            env = task["spec"]["environments"][0]
+            task.update(state="ready", resume_from_checkpoint=True, cached_environments=[dict(env, image_id="prepared")])
+            agent._output(task).mkdir(parents=True, exist_ok=True)
+            with patch("sys.platform", "linux"), patch("os.getuid", return_value=1, create=True), \
+                    patch("os.getgid", return_value=1, create=True), patch.object(agent, "_verify_checkout"), \
+                    patch.object(agent, "_exec") as docker:
+                docker.return_value.stdout = '[{"Id":"prepared","Config":{}}]'
+                agent._start(task, {"gpu_uuid": "GPU-b", "environment": env})
+                create = docker.call_args_list[1].args[0]
+                self.assertIn("/exlab-grants/guard.py", create)
+                self.assertIn("/exlab-restore/harness.py", create)
+                self.assertIn("EXPERIMENT_RESUME=1", create)
+                self.assertIn("EXLAB_PROFILE_RESTORE=1", create)
+                self.assertIn(f"type=bind,src={folder},dst=/exlab-restore,readonly", create)
+            (folder / "checkpoint.zip").write_bytes(b"changed")
+            self.assertIsNone(prepare_adapter(agent.root, task))
+            lane._clean_cache(agent.db, job, finished=True)
+            self.assertEqual(list(folder.iterdir()), [])
+
+    def test_profile_recovery_manual_resume_and_invalid_metadata(self):
+        job, _ = self.profile_backup()
+        self.snaps["a"]["capabilities"].append(profile_checkpoint.CAPABILITY)
+        self.sync("a", [self.report(job, 2, "interrupted", stopped=True)], self.snaps["a"])
+        spec = self.hub.job(job)["spec"]
+        wrong = {**spec, "params": {**spec["params"], "domain": "Sports"}}
+        self.assertIsNone(self.hub._profile_grant(job, wrong))
+        self.hub.action({"job_id": job, "action": "resume"})
+        task, = self.sync("a", snap=self.snaps["a"])["jobs"]
+        self.assertEqual(task["attempt"], 2)
+        self.assertEqual(task["resume_checkpoint"]["source_attempt"], 1)
+
+    def test_upgrade_adopts_previously_assigned_recovery_only_before_start(self):
+        job, _ = self.profile_backup()
+        self.snaps["a"]["capabilities"].append(profile_checkpoint.CAPABILITY)
+        self.hub.db.execute("UPDATE jobs SET generation=2,attempt=2,state='ready',execution_state=NULL WHERE id=?", (job,))
+        self.hub.db.execute("UPDATE execution_leases SET generation=2,attempt=2,granted=1 WHERE job_id=?", (job,))
+        self.assertIsNone(self.sync("a", snap=self.snaps["a"])["jobs"][0]["resume_checkpoint"])
+        self.hub.db.execute("UPDATE execution_leases SET granted=0 WHERE job_id=?", (job,))
+        adopted = self.sync("a", snap=self.snaps["a"])["jobs"][0]["resume_checkpoint"]
+        self.assertEqual(adopted["source_attempt"], 1)
 
     def test_confirmed_legacy_reboot_restarts_once_on_original_card(self):
         job = self.pinned_job()

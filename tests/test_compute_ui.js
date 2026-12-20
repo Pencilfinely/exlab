@@ -59,6 +59,10 @@ async function main(){
   restart.value='off';assert.equal(compute.readPlanning(outage).restart_on_loss,false);
   compute.renderExecution({...job,attempt:2,execution_checkpoints:[{attempt:2,manifest:{backup_only:true,step:203,size:1048576}}]},ctx);
   assert.ok(panel.all().some(item=>item.textContent?.includes('原生断点已备份至中控 · 第 203 轮')));
+  compute.renderExecution({...job,attempt:2,spec:{...job.spec,planning:{restart_on_loss:true}},
+    recovery:{profile_checkpoint:{epochs:{A:156,B:169},size:1048576},lease:{granted:true,seconds:1800}}},ctx);
+  assert.ok(panel.all().some(item=>item.textContent.includes('平台可续训 · A 第 156 轮、B 第 169 轮')));
+  assert.ok(panel.all().some(item=>item.textContent.includes('到期后从平台断点续训')));
   const recoveryPreview=node('div');
   compute.renderRecoveryPreview(recoveryPreview,{mode:'restart',lease_seconds:1800,backup_node_id:'b',restrictions:['限制']},node);
   assert.match(recoveryPreview.children[0].textContent,/从头重跑.*1800.*当前可接手：b/);

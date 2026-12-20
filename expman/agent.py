@@ -26,7 +26,7 @@ import urllib.error
 import urllib.parse
 
 from . import common, scheduler, node_policy, node_catalog
-from . import compute_policy, execution_lease, worker_database
+from . import compute_policy, execution_lease, worker_database, profile_checkpoint
 
 TERMINAL = {"succeeded", "failed", "paused", "interrupted", "canceled"}
 ACTIVE = {"starting", "running"}
@@ -532,7 +532,7 @@ class Agent:
         result["capabilities"].append(STACK_CAPABILITY)
         result["capabilities"] += [result_protocol.CAPABILITY, result_protocol.EVIDENCE_CAPABILITY, result_protocol.MIGRATION_CAPABILITY]
         if sys.platform == "linux":
-            result["capabilities"] += [execution_lease.CAPABILITY, execution_lease.RESTART_CAPABILITY]
+            result["capabilities"] += [execution_lease.CAPABILITY, execution_lease.RESTART_CAPABILITY, profile_checkpoint.CAPABILITY]
         cpus = os.cpu_count()
         if hasattr(os, "sched_getaffinity"):
             try:
@@ -824,6 +824,10 @@ class Agent:
                     existing[record["id"]] = record
                 elif _comparable_spec(record["spec"]) != _comparable_spec(job["spec"]):
                     raise ValueError("Hub attempted to change immutable task specification")
+                elif ((job.get("resume_checkpoint") or {}).get("adapter") == profile_checkpoint.CAPABILITY
+                      and not record.get("resume_checkpoint") and not record.get("ever_started")
+                      and record["state"] in ("assigned", "preparing", "ready")):
+                    self._save(record, resume_checkpoint=job["resume_checkpoint"], resume_from_checkpoint=True)
                 if job.get("command_id", 0) > record.get("command_ack", 0):
                     self._command(record, job.get("action"), job["command_id"])
             # Commands are polled even with no reports. Lost responses leave reports unacknowledged.
@@ -1000,7 +1004,13 @@ class Agent:
             return
         if spec.get("planning", {}).get("lease_seconds") and not self.online:
             return
-        if record.get("resume_checkpoint") and not record.get("checkpoint_restored"):
+        adapter_dir = None
+        if (record.get("resume_checkpoint") or {}).get("adapter"):
+            from .execution_transfer import prepare_adapter
+            adapter_dir = prepare_adapter(self.root, record)
+            if adapter_dir is None:
+                return
+        elif record.get("resume_checkpoint") and not record.get("checkpoint_restored"):
             marker = output / (".execution-resume-" + str(record["generation"]) + ".json")
             if common.read_json(marker) != record["resume_checkpoint"]:
                 return
@@ -1047,6 +1057,8 @@ class Agent:
         if current["Id"] != cached["image_id"]:
             raise ValueError("Cached image identity changed")
         execution["image_id"] = current["Id"]
+        if adapter_dir:
+            execution["profile_checkpoint"] = record["resume_checkpoint"]
         # Match the owner of params/checkpoints/assets on Linux bind mounts.
         # Root without DAC_OVERRIDE cannot access another user's private files.
         container_user = f"{os.getuid()}:{os.getgid()}"
@@ -1073,8 +1085,12 @@ class Agent:
                 "--user", container_user, "--read-only", "--cap-drop=ALL", "--security-opt", "no-new-privileges",
                 "--tmpfs", "/tmp:rw,nosuid,size=512m", "--workdir", "/workspace/code"]
         command = spec["command"]
+        if adapter_dir:
+            mounts.append((adapter_dir, "/exlab-restore", True))
+            command = [command[0], "/exlab-restore/harness.py", *command[2:]]
+            argv += ["--env", "EXLAB_PROFILE_RESTORE=1"]
         if spec.get("planning", {}).get("lease_seconds"):
-            guard_mounts, command = execution_lease.prepare(self, record, current)
+            guard_mounts, command = execution_lease.prepare(self, record, current, command)
             mounts.extend(guard_mounts)
             argv += ["--entrypoint", "python3"]
         for source, destination, readonly in mounts:
@@ -1092,6 +1108,8 @@ class Agent:
             self._save(record, state="ready", container_name=None, detail="Start deferred for application exit")
             return
         self._exec(argv, timeout=60)
+        if adapter_dir:
+            self._save(record, checkpoint_restored=True)
         if stop_requested is not None and stop_requested():
             return  # Keep the owned, unstarted container for recovery on next launch.
         self._save(record, ever_started=True)

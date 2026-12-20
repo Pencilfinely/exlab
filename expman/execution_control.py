@@ -13,6 +13,9 @@ import re
 import threading
 import time
 import weakref
+import zipfile
+
+from . import profile_checkpoint
 
 from .common import now, safe_child, sha256_file
 from .compute_policy import number
@@ -419,6 +422,59 @@ class ExecutionControlHubMixin:
                     (stopping and row["state"] not in ("paused", "interrupted"))):
                 self._queue_handoff(self._find_job(row["id"]), reason=state.get("release") or availability.get("reason", "释放资源"))
 
+    def _profile_grant(self, job_id, spec):
+        """Only Center can turn an authenticated, completed backup into a restore grant."""
+        if not profile_checkpoint.eligible(spec):
+            return None
+        saved = self.db.execute(
+            "SELECT attempt,manifest FROM execution_checkpoint_uploads WHERE job_id=? AND complete=1 "
+            "AND json_extract(manifest,'$.backup_only')=1 ORDER BY generation DESC,attempt DESC,received DESC LIMIT 1",
+            (job_id,)).fetchone()
+        if not saved:
+            return None
+        bundle = spec["project_bundle_id"]
+        params = spec["params"]
+        cache = self.__dict__.setdefault("_profile_contracts", {})
+        key = (bundle, params["arm"], params["domain"], params.get("chosen"))
+        try:
+            if key not in cache:
+                project = self.db.execute("SELECT digest FROM projects WHERE bundle_id=? AND deleted_at IS NULL LIMIT 1",
+                                          (bundle,)).fetchone()
+                if not project:
+                    return None
+                path = safe_child(self.root, "projects/" + project[0] + ".zip")
+                cache[key] = profile_checkpoint.project_contract(path, spec)
+            contract = cache[key]
+            if not contract:
+                return None
+            value = json.loads(saved["manifest"])
+            path = safe_child(self.root, f"execution-checkpoints/{job_id}/{value['sha256']}")
+            if path.stat().st_size != value["size"]:
+                return None
+            with zipfile.ZipFile(path) as archive:
+                identity, epochs = profile_checkpoint.inspect_snapshot(archive, contract)
+            return dict(value, adapter=profile_checkpoint.CAPABILITY, contract=contract,
+                        source_attempt=saved["attempt"], source_gpu=identity["gpu"], epochs=epochs)
+        except (KeyError, TypeError, ValueError, OSError, AttributeError, RuntimeError, zipfile.BadZipFile):
+            return None
+
+    def _adopt_queued_checkpoint(self, row, spec, capabilities):
+        # A pre-upgrade failover may still be waiting in the destination queue.
+        # Attach a snapshot only before the new owner has started or received a lease.
+        if (row["generation"] <= 1 or row["resume_checkpoint"] or row["state"] not in ("assigned", "preparing", "ready")
+                or profile_checkpoint.CAPABILITY not in capabilities or row["action"] in ("cancel", "stop")
+                or (row["execution_state"] and json.loads(row["execution_state"]).get("ever_started"))
+                or not self.db.execute("SELECT 1 FROM execution_leases WHERE job_id=? AND generation=? "
+                                       "AND granted=0 AND expired=0", (row["id"], row["generation"])).fetchone()):
+            return None
+        grant = self._profile_grant(row["id"], spec)
+        if grant and grant["source_attempt"] < row["attempt"]:
+            self.db.execute("UPDATE jobs SET resume_checkpoint=?,detail=? WHERE id=?",
+                            (json.dumps(grant), "已为待启动的接管任务匹配原生断点", row["id"]))
+            self._event(row["id"], "profile_checkpoint_assigned", {"attempt": row["attempt"], "checkpoint": grant})
+            return grant
+        return None
+
     def _maintain_handoffs(self, nodes, counts, offline=()):
         pending = self.db.execute("SELECT h.*,j.state AS job_state FROM execution_handoffs h JOIN jobs j ON j.id=h.job_id "
                                   "WHERE h.status IN ('requested','waiting_checkpoint','waiting_capacity')").fetchall()
@@ -439,7 +495,10 @@ class ExecutionControlHubMixin:
                 continue
             restarts = bool((fence and spec.get("planning", {}).get("restart_on_loss"))
                             or ((reboot or fallback) and restartable(spec) and row["state"] != "failed"))
-            if (fence or reboot) and not restarts:
+            adapted = self._profile_grant(row["id"], spec)
+            if adapted:
+                resume = adapted
+            elif (fence or reboot) and not restarts:
                 saved = self.db.execute("SELECT manifest FROM execution_checkpoint_uploads WHERE job_id=? AND generation<=? "
                                         "AND attempt<=? AND complete=1 AND json_extract(manifest,'$.backup_only') IS NULL "
                                         "ORDER BY generation DESC,attempt DESC,"
@@ -464,11 +523,15 @@ class ExecutionControlHubMixin:
             if callable(nodes):
                 nodes = nodes()
             destinations = [n for n in nodes if CAPABILITY in n["snapshot"].get("capabilities", [])]
+            if adapted:
+                destinations = [n for n in destinations if profile_checkpoint.CAPABILITY in n["snapshot"].get("capabilities", [])]
             if handoff["target_node_id"]:
                 destinations = [n for n in destinations if n["id"] == handoff["target_node_id"]]
             elif handoff["reason"] == "手动交接":
                 destinations = [n for n in destinations if n["id"] != row["node_id"]]
-            if fallback and restarts and not handoff["target_node_id"]:
+            if adapted and fallback and handoff["target_node_id"] and handoff["target_node_id"] != row["node_id"]:
+                assignment = alternate_assignment(spec, destinations, counts)
+            elif fallback and (restarts or adapted) and not handoff["target_node_id"]:
                 others = [n for n in destinations if n["id"] != row["node_id"]]
                 original = choose_assignment(spec, destinations, counts)
                 assignment = original if reboot and original else alternate_assignment(spec, others, counts) or original
@@ -484,7 +547,7 @@ class ExecutionControlHubMixin:
                 self.db.execute("UPDATE execution_handoffs SET status='waiting_capacity',updated=? WHERE job_id=? AND status!='waiting_capacity'", (now(), row["id"]))
                 continue
             detail = "执行租约到期，正在交接至 " if fence else "已确认原进程停止，正在交接至 "
-            self._transfer(row, assignment, resume, restarts, detail, nodes, counts)
+            self._transfer(row, assignment, resume, restarts and not adapted, detail, nodes, counts)
         for item in offline:
             row = self._find_job(item["id"])
             spec = json.loads(row["spec"])
@@ -494,11 +557,14 @@ class ExecutionControlHubMixin:
                 nodes = nodes()
             others = [n for n in nodes if n["id"] != row["node_id"]
                       and CAPABILITY in n["snapshot"].get("capabilities", [])]
+            adapted = self._profile_grant(row["id"], spec)
+            if adapted:
+                others = [n for n in others if profile_checkpoint.CAPABILITY in n["snapshot"].get("capabilities", [])]
             assignment = alternate_assignment(spec, others, counts)
             if assignment:
                 self.db.execute("INSERT OR REPLACE INTO execution_handoffs VALUES (?,?,NULL,?,'requested',?)",
                                 (row["id"], row["generation"], "失联超时，允许换卡重跑", now()))
-                self._transfer(row, assignment, None, True, "原节点失联，已撤销旧代次，正在交接至 ", nodes, counts)
+                self._transfer(row, assignment, adapted, not adapted, "原节点失联，已撤销旧代次，正在交接至 ", nodes, counts)
 
     def _transfer(self, row, assignment, resume, restarts, detail, nodes, counts):
         self._protect_assignment(self._fallback(row["id"]), assignment, nodes)
@@ -527,19 +593,20 @@ class ExecutionControlHubMixin:
         restoring = (json.loads(job["resume_checkpoint"])["sha256"] if job["resume_checkpoint"]
                      and job["state"] in ("assigned", "preparing", "ready", "starting") else None)
         rows = self.db.execute(
-            "SELECT attempt,sha256,complete,manifest FROM execution_checkpoint_uploads WHERE job_id=? "
+            "SELECT attempt,sha256,complete,manifest,generation FROM execution_checkpoint_uploads WHERE job_id=? "
             "ORDER BY generation DESC,attempt DESC,CASE WHEN json_extract(manifest,'$.backup_only')=1 "
             "THEN json_extract(manifest,'$.time') ELSE json_extract(manifest,'$.step') END DESC,received DESC,rowid DESC",
             (job_id,)).fetchall()
         kept = set()
+        verified = max(((r["generation"], r["attempt"]) for r in rows if r["complete"]), default=(0, 0))
         for row in rows:
             digest = row["sha256"]
             if not finished:
-                if not row["complete"]:
+                if not row["complete"] and (row["generation"], row["attempt"]) >= verified:
                     continue
                 # A raw backup cannot supersede a usable resume checkpoint.
                 kind = json.loads(row["manifest"]).get("backup_only", False)
-                if kind not in kept or digest == restoring:
+                if row["complete"] and (kind not in kept or digest == restoring):
                     kept.add(kind)
                     continue
             self.db.execute("INSERT OR IGNORE INTO execution_checkpoint_gc VALUES (?,?)", (job_id, digest))
@@ -576,7 +643,7 @@ class ExecutionControlHubMixin:
                 return
             candidates = self.db.execute(
                 "SELECT c.job_id FROM execution_checkpoint_uploads c JOIN jobs j ON c.job_id=j.id "
-                "GROUP BY c.job_id HAVING j.state IN ('succeeded','canceled') OR SUM(c.complete)>1").fetchall()
+                "GROUP BY c.job_id HAVING j.state IN ('succeeded','canceled') OR COUNT(*)>1").fetchall()
             if candidates:
                 with self.transaction():
                     for (job_id,) in candidates:

@@ -15,7 +15,7 @@ def directory(agent, record):
     return agent.root / "execution-leases" / record["id"] / f"{record.get('generation', 1)}-{record['attempt']}"
 
 
-def prepare(agent, record, image):
+def prepare(agent, record, image, command=None):
     folder = directory(agent, record)
     watch, grants = folder / "watch", folder / "grants"
     watch.mkdir(parents=True, exist_ok=True)
@@ -23,7 +23,7 @@ def prepare(agent, record, image):
     (grants / "guard.py").write_bytes(resources.files("expman").joinpath("lease_guard.py").read_bytes())
     entry = image.get("Config", {}).get("Entrypoint") or []
     command = ["-I", "-S", "/exlab-grants/guard.py", str(record["spec"]["planning"]["lease_seconds"]),
-               *entry, *record["spec"]["command"]]
+               *entry, *(command or record["spec"]["command"])]
     return [(watch, "/exlab-watch", False), (grants, "/exlab-grants", True)], command
 
 

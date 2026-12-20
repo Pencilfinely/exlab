@@ -12,7 +12,7 @@ import stat
 import threading
 import zipfile
 
-from . import common, worker_database
+from . import common, worker_database, profile_checkpoint
 from .project_cleanup import owned_path
 from .execution_control import CHUNK, MAX_CHECKPOINT, checkpoint
 
@@ -103,6 +103,37 @@ def describe(agent, record):
     return value
 
 
+def adapter_folder(root, record):
+    return owned_path(root, f"execution-cache/{record['id']}/restore-{record['generation']}")
+
+
+def prepare_adapter(root, record):
+    """Ship platform code alongside the verified download, never in user source."""
+    from importlib import resources
+    folder = adapter_folder(root, record)
+    grant = record["resume_checkpoint"]
+    if not profile_checkpoint.eligible(record["spec"]) or grant.get("adapter") != profile_checkpoint.CAPABILITY:
+        raise ValueError("Unsupported automatic recovery")
+    if common.read_json(folder / "grant.json") != grant:
+        return None
+    path = owned_path(folder, "checkpoint.zip")
+    if not path.is_file() or common.sha256_file(path) != grant["sha256"]:
+        (folder / "grant.json").unlink(missing_ok=True)
+        return None
+    for name in ("harness.py", "sdk.py", "profile_checkpoint.py"):
+        owned_path(folder, name).write_bytes(resources.files("expman").joinpath(name).read_bytes())
+    return folder
+
+
+def _clear_adapter(root, job_id):
+    cache = owned_path(root, f"execution-cache/{job_id}")
+    for folder in cache.glob("restore-*"):
+        if not re.fullmatch(r"restore-[0-9]+", folder.name):
+            continue
+        for name in ("checkpoint.zip", "checkpoint.partial", "grant.json", "sdk.py", "harness.py", "profile_checkpoint.py"):
+            owned_path(cache, folder.name + "/" + name).unlink(missing_ok=True)
+
+
 class ExecutionTransfer:
     def __init__(self, agent):
         self.root = agent.root
@@ -147,6 +178,9 @@ class ExecutionTransfer:
         manifest = common.read_json(output / "checkpoint.json")
         if not manifest:
             spec = record.get("spec", {})
+            if ((record.get("resume_checkpoint") or {}).get("adapter")
+                    and not (output / f"platform-restore-{record['attempt']}.json").is_file()):
+                return  # Never advertise a partially unpacked or rejected restore.
             if (self.native_backups and record.get("state") in ("running", "paused", "interrupted", "failed")
                     and spec.get("project_bundle_id") and spec.get("resume_supported") is False):
                 # Stop transitions bypass the normal cadence for a last snapshot.
@@ -261,11 +295,14 @@ class ExecutionTransfer:
 
     def _clean_cache(self, db, job_id, finished=False):
         # Never use an arbitrary path from the database or an algorithm output.
-        rows = db.execute("SELECT rowid,sha256,complete FROM execution_checkpoint_outbox WHERE job_id=? "
-                          "ORDER BY rowid DESC", (job_id,)).fetchall()
-        pending = {sha for _, sha, complete in rows if not complete and not finished}
-        for rowid, digest, complete in rows:
-            if not complete and not finished:
+        if finished:
+            _clear_adapter(self.root, job_id)
+        rows = db.execute("SELECT rowid,sha256,complete,generation,attempt FROM execution_checkpoint_outbox "
+                          "WHERE job_id=? ORDER BY generation DESC,attempt DESC,rowid DESC", (job_id,)).fetchall()
+        verified = max(((g, a) for _, _, complete, g, a in rows if complete), default=(0, 0))
+        pending = {sha for _, sha, complete, g, a in rows if not complete and not finished and (g, a) >= verified}
+        for rowid, digest, complete, generation, attempt in rows:
+            if not complete and not finished and (generation, attempt) >= verified:
                 continue
             if digest not in pending and re.fullmatch("[0-9a-f]{64}", digest):
                 owned_path(self.root, f"execution-cache/{job_id}/{digest}").unlink(missing_ok=True)
@@ -277,14 +314,24 @@ class ExecutionTransfer:
         manifest = record.get("resume_checkpoint")
         if not manifest or record.get("checkpoint_restored"):
             return
-        manifest = checkpoint(manifest)
-        output = common.safe_child(self.root, "runs/" + record["id"])
-        output.mkdir(parents=True, exist_ok=True)
-        marker = output / (".execution-resume-" + str(record["generation"]) + ".json")
+        adapted = manifest.get("adapter") == profile_checkpoint.CAPABILITY
+        if adapted:
+            meta = {k: v for k, v in manifest.items() if k not in
+                    ("adapter", "contract", "epochs", "source_attempt", "source_gpu")}
+            if not checkpoint(meta, allow_backup=True).get("backup_only") or not profile_checkpoint.eligible(record["spec"]):
+                raise ValueError("Invalid profile recovery assignment")
+            folder = adapter_folder(self.root, record)
+            marker = owned_path(folder, "grant.json")
+            target = owned_path(folder, "checkpoint.zip")
+        else:
+            manifest = checkpoint(manifest)
+            output = common.safe_child(self.root, "runs/" + record["id"])
+            output.mkdir(parents=True, exist_ok=True)
+            marker = output / (".execution-resume-" + str(record["generation"]) + ".json")
+            relative = "recovery/" + str(record["generation"]) + "/" + manifest["sha256"]
+            target = common.safe_child(output, relative)
         if common.read_json(marker) == manifest:
             return
-        relative = "recovery/" + str(record["generation"]) + "/" + manifest["sha256"]
-        target = common.safe_child(output, relative)
         target.parent.mkdir(parents=True, exist_ok=True)
         partial = target.with_suffix(".partial")
         offset = partial.stat().st_size if partial.exists() else 0
@@ -307,7 +354,8 @@ class ExecutionTransfer:
                 partial.unlink()
                 raise ValueError("Restored checkpoint checksum mismatch")
             os.replace(partial, target)
-            common.atomic_json(output / "checkpoint.json", {key: item for key, item in {**manifest, "path": relative}.items() if key != "size"})
+            if not adapted:
+                common.atomic_json(output / "checkpoint.json", {key: item for key, item in {**manifest, "path": relative}.items() if key != "size"})
             common.atomic_json(marker, manifest)
             self._meta(db, "restoring", None)
 
@@ -335,6 +383,11 @@ class ExecutionTransfer:
                                     cleaned.add(identity)
                                 if finished or record.get("execution_retired"):
                                     continue
+                                if (record.get("checkpoint_restored") and (record.get("resume_checkpoint") or {}).get("adapter")
+                                        and identity + ("restored",) not in cleaned and record.get("state") == "running"
+                                        and (self.root / "runs" / record["id"] / f"platform-restore-{record['attempt']}.json").is_file()):
+                                    _clear_adapter(self.root, record["id"])
+                                    cleaned.add(identity + ("restored",))
                                 self._restore(db, record)
                                 if record.get("resume_checkpoint") and not record.get("checkpoint_restored"):
                                     continue
