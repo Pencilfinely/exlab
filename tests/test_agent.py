@@ -80,6 +80,20 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(probe.call_count, 6)
             self.assertEqual(first['gpus'][0]['free_mb'], 12000)
 
+    def test_only_idle_heartbeats_reuse_older_probes(self):
+        with patch('expman.agent.sys.platform', 'linux'), patch.object(self.agent, '_exec') as probe:
+            probe.return_value.stdout = ''
+            self.agent.snapshot()
+            when, data = self.agent._hardware_sample
+            self.agent._hardware_sample = (when - 8, data)
+            self.agent.snapshot(reuse_hardware=True, heartbeat=True)
+            self.assertEqual(probe.call_count, 2)
+            self.record('ready')
+            self.agent.snapshot(reuse_hardware=True, heartbeat=True)
+            self.assertEqual(probe.call_count, 4)
+            self.agent.snapshot()
+            self.assertEqual(probe.call_count, 6)
+
     def test_diagnostic_does_not_create_state_or_recover_jobs(self):
         record = self.record("running")
         snapshot = Agent.inspect_config(self.config)

@@ -914,14 +914,16 @@ namespace ExperimentManagerDesktop {
             if(App.Worker&&(WorkerMigration.Pending||WorkerMigration.Running))return;
             if(WorkerBoot.Managed)return;
             if(!App.Worker||hostPumping||exiting||DateTime.UtcNow<nextHost)return;
-            hostPumping=true;nextHost=DateTime.UtcNow.AddSeconds(5);
+            // The UI timer already sets the cadence. A second five-second gate
+            // can discard an entire tick when Windows fires it slightly early.
+            hostPumping=true;
             try {
                 if(distro.SelectedItem==null) {
                     if(hostControl.Linked)await Task.Run(()=>hostControl.Sync());
                     return;
                 }
                 if(!busy&&!hostLoop.Applying) {
-                    bool running=await DesktopHostControl.DistributionRunning(SelectedDistribution);
+                    bool running=!deactivated&&await DesktopHostControl.DistributionRunning(SelectedDistribution);
                     if(!hostControl.Linked||hostControl.Distribution!=SelectedDistribution) {
                         if(deactivated||!running)return;
                         hostControl.Connect(await WorkerCommand("host-info"),SelectedDistribution);
@@ -945,6 +947,10 @@ namespace ExperimentManagerDesktop {
                     // revalidates a receipt restored after a client restart.
                     bool closed=await DesktopHostControl.RuntimeClosed();
                     if(closed) {
+                        // This heartbeat has already sent the verified receipt.
+                        // Avoid rewriting both settings files and syncing twice.
+                        if(deactivated&&App.Flag(settings,"resources_released")&&hostControl.Report!=null&&
+                            App.Text(hostControl.Report,"intent")==intent&&App.Text(hostControl.Report,"phase")=="released")return;
                         deactivated=true;settings["deactivated"]=true;settings["resources_released"]=true;
                         settings["host_managed_release"]=!App.Flag(settings,"host_local_hold");ReleaseWorkerHold();
                         settings["release_detail"]="Docker / WSL 已关闭，内存已释放；Windows 控制连接保持在线，可从中控恢复。";

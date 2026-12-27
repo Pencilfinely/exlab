@@ -275,15 +275,14 @@ class WorkerShutdownTests(unittest.TestCase):
             original.append(copy.deepcopy(record))
 
         def execute(argv, **kwargs):
-            if argv[:2] == ['docker', 'inspect']:
-                return subprocess.CompletedProcess(argv, 1, '[]\n', 'error: no such object: ' + argv[2] + '\n')
-            self.assertEqual(argv, ['docker', 'info', '--format', '{{.ServerVersion}}'])
-            return subprocess.CompletedProcess(argv, 0, '29.0.0\n', '')
+            self.assertEqual(argv, ['docker', 'ps', '--all', '--format', '{{.Names}}'])
+            return subprocess.CompletedProcess(argv, 0, 'unrelated\n', '')
 
-        with patch.object(self.agent, '_exec', side_effect=execute), \
+        with patch.object(self.agent, '_exec', side_effect=execute) as inventory, \
                 patch.object(service, '_update_containers', return_value=[]) as scan:
             self.assertTrue(service._shutdown_step(self.service_root, self.agent))
             self.assertTrue(service._shutdown_step(self.service_root, self.agent))
+        self.assertEqual(inventory.call_count, 2)
         self.assertEqual(scan.call_count, 2)
         self.assertEqual(self.agent.records(), original)
         self.assertTrue(all(self.agent._checkpoint(record) for record in original))

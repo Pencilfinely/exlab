@@ -200,6 +200,17 @@ class StorageTests(unittest.TestCase):
         scan_index.completed(self.agent.db, 'results', record, 60)
         self.assertEqual(scan_index.due(self.agent.db, 'results')[0]['attempt'], 2)
 
+    def test_checkpoint_scan_sleeps_until_change_and_preserves_concurrent_stop(self):
+        db = self.agent.db
+        record = scan_index.due(db, 'checkpoint')[0]
+        scan_index.completed(db, 'checkpoint', record, 86400)
+        self.assertEqual(scan_index.due(db, 'checkpoint'), [])
+        self.agent._save(self.record, state='running', attempt=2)
+        running = scan_index.due(db, 'checkpoint')[0]
+        self.agent._save(self.record, state='paused')
+        scan_index.completed(db, 'checkpoint', running, 60)
+        self.assertEqual(scan_index.due(db, 'checkpoint')[0]['state'], 'paused')
+
     def test_running_results_take_priority_over_unscanned_history(self):
         with self.agent.db:
             self.agent.db.executemany('INSERT INTO tasks VALUES (?,?)',

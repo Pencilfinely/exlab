@@ -289,6 +289,7 @@ class ResultDelivery:
         scan_error = None
         with self.result_lock:
             records = scan_index.due(db, 'results') if indexed else self._records(db)
+        scanned = []
         for record in records:
             if self.stop.is_set():
                 return
@@ -297,8 +298,9 @@ class ResultDelivery:
             except (OSError, ValueError, TypeError, KeyError) as exc:
                 scan_error = self._error(exc)
             else:
-                scan_index.completed(db, 'results', record, 60 if record['state'] in protocol.TERMINAL else 0.25)
+                scanned.append((record, 60 if record['state'] in protocol.TERMINAL else 0.25))
         with self.result_lock:
+            scan_index.completed_batch(db, 'results', scanned)
             self._meta(db, "scan_error", scan_error)
             queue = [dict(row) for row in db.execute("SELECT * FROM node_results WHERE status IN ('queued','retrying','sending') AND next_retry<=? ORDER BY retries,rowid DESC LIMIT 100", (common.now(),))]
         sending_started = time.monotonic()
@@ -348,9 +350,11 @@ class ResultDelivery:
 
     def _catalog(self, *, indexed=False):
         db = self.control_db
+        scanned = []
         for record in (scan_index.due(db, 'evidence') if indexed else self._records(db)):
             self._catalog_record(record)
-            scan_index.completed(db, 'evidence', record, 60 if record['state'] in protocol.TERMINAL else 0.5)
+            scanned.append((record, 60 if record['state'] in protocol.TERMINAL else 0.5))
+        scan_index.completed_batch(db, 'evidence', scanned)
 
     def _catalog_record(self, record):
         db = self.control_db

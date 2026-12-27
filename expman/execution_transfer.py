@@ -12,7 +12,7 @@ import stat
 import threading
 import zipfile
 
-from . import common, worker_database, profile_checkpoint
+from . import common, worker_database, profile_checkpoint, scan_index
 from .project_cleanup import owned_path
 from .sdk import CHECKPOINT_INTERVAL_SECONDS
 from .execution_control import CHUNK, MAX_CHECKPOINT, checkpoint
@@ -158,8 +158,12 @@ class ExecutionTransfer:
 
     @staticmethod
     def _meta(db, key, value):
+        encoded = json.dumps(value, allow_nan=False)
+        previous = db.execute("SELECT value FROM execution_lane_meta WHERE key=?", (key,)).fetchone()
+        if previous and previous[0] == encoded:
+            return
         with db:
-            db.execute("INSERT OR REPLACE INTO execution_lane_meta VALUES (?,?)", (key, json.dumps(value, allow_nan=False)))
+            db.execute("INSERT OR REPLACE INTO execution_lane_meta VALUES (?,?)", (key, encoded))
 
     def _request(self, endpoint, payload):
         return common.api_request(self.config["hub_url"].rstrip("/") + endpoint, self.config["token"], payload, timeout=3)
@@ -292,6 +296,7 @@ class ExecutionTransfer:
         if response.get("complete"):
             self._meta(db, "last_checkpoint_received_at", common.now())
             self._clean_cache(db, row["job_id"])
+        return True
 
     def _clean_cache(self, db, job_id, finished=False):
         # Never use an arbitrary path from the database or an algorithm output.
@@ -369,7 +374,8 @@ class ExecutionTransfer:
                 try:
                     enabled = db.execute("SELECT value FROM metadata WHERE key='execution_protocol'").fetchone()
                     if enabled and json.loads(enabled[0]) == 1:
-                        records = [json.loads(row[0]) for row in db.execute("SELECT record FROM tasks")]
+                        records = scan_index.due(db, 'checkpoint')
+                        scanned = []
                         errors = []
                         for record in records:
                             if self.stop.is_set():
@@ -382,6 +388,8 @@ class ExecutionTransfer:
                                     self._clean_cache(db, record["id"], finished)
                                     cleaned.add(identity)
                                 if finished or record.get("execution_retired"):
+                                    # A new generation or a change of ownership wakes the task.
+                                    scanned.append((record, 86400))
                                     continue
                                 if (record.get("checkpoint_restored") and (record.get("resume_checkpoint") or {}).get("adapter")
                                         and identity + ("restored",) not in cleaned and record.get("state") == "running"
@@ -390,12 +398,19 @@ class ExecutionTransfer:
                                     cleaned.add(identity + ("restored",))
                                 self._restore(db, record)
                                 if record.get("resume_checkpoint") and not record.get("checkpoint_restored"):
+                                    scanned.append((record, 0.25))
                                     continue
                                 self._freeze(db, record)
-                                self._upload(db, record)
+                                sent = self._upload(db, record)
+                                # Check again immediately after a chunk, including the last:
+                                # a newer checkpoint may have arrived during the transfer.
+                                quiet = not sent and record.get("state") in ("paused", "interrupted", "failed")
+                                scanned.append((record, 60 if quiet else 0.25))
                             except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
                                 # One broken publication must not starve other experiments.
                                 errors.append(record["id"] + ": " + str(error))
+                                scanned.append((record, 3))
+                        scan_index.completed_batch(db, 'checkpoint', scanned)
                         self._meta(db, "last_error", "; ".join(errors)[:500] if errors else None)
                         self._meta(db, "next_retry_at", common.now() + 3 if errors else None)
                         if errors:

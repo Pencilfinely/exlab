@@ -78,8 +78,22 @@ def _docker_timestamp(value):
 
 def inspect_update_state(db, *, preserve_experiments=False):
     """Read one durable snapshot without opening an Agent or changing task state."""
-    records = [json.loads(row[0]) for row in db.execute("SELECT record FROM tasks")]
-    acknowledged = dict(db.execute("SELECT job_id,seq FROM report_acks"))
+    # Older databases can be inspected read-only before the first upgraded start.
+    indexed = db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='tasks_reports'").fetchone()
+    source = "tasks t INDEXED BY tasks_reports" if indexed else "tasks t"
+    terminal = ",".join("?" for _ in TERMINAL)
+    active, reports, archives, invalid = db.execute(f"""
+        SELECT COUNT(*) FILTER (WHERE json_extract(t.record,'$.state') NOT IN ({terminal})),
+               COUNT(*) FILTER (WHERE json_extract(t.record,'$.seq') > COALESCE(a.seq,0)),
+               COUNT(*) FILTER (WHERE json_extract(t.record,'$.state') IN ({terminal})
+                                AND json_type(t.record,'$.archive_scanned') IS NOT 'true'),
+               COUNT(*) FILTER (WHERE json_extract(t.record,'$.state') IS NULL
+                                OR json_extract(t.record,'$.id') IS NOT t.id
+                                OR typeof(json_extract(t.record,'$.seq')) != 'integer')
+        FROM {source} LEFT JOIN report_acks a ON a.job_id=t.id
+    """, (*TERMINAL, *TERMINAL)).fetchone()
+    if invalid:
+        raise ValueError("Invalid worker task record")
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "legacy_upload_policy" in tables:
         pending_uploads = db.execute("SELECT COUNT(*) FROM uploads u LEFT JOIN legacy_upload_policy p "
@@ -93,10 +107,9 @@ def inspect_update_state(db, *, preserve_experiments=False):
     deliveries = db.execute("SELECT value FROM metadata WHERE key='project_deliveries'").fetchone()
     projects = json.loads(deliveries[0]) if deliveries else {}
     counts = {
-        "active_jobs": sum(record["state"] not in TERMINAL for record in records),
-        "pending_reports": sum(record["seq"] > acknowledged.get(record["id"], 0) for record in records),
-        "pending_archives": sum(record["state"] in TERMINAL and record.get("archive_scanned") is not True
-                                for record in records),
+        "active_jobs": active,
+        "pending_reports": reports,
+        "pending_archives": archives,
         "pending_uploads": pending_uploads,
         "pending_projects": sum(item["status"] not in ("installed", "failed", "deleted", "delete_failed") for item in projects.values()),
     }
@@ -105,6 +118,8 @@ def inspect_update_state(db, *, preserve_experiments=False):
     # Docker execution, queues, acknowledgments and resumable transfers are
     # durable across a management-process replacement. Host demo processes
     # cannot be reattached, so their active execution remains a blocker.
+    records = [json.loads(row[0]) for row in db.execute(
+        f"SELECT record FROM {source} WHERE json_extract(record,'$.state') NOT IN ({terminal})", tuple(TERMINAL))]
     active_processes = sum(record["state"] in ACTIVE and record["spec"]["backend"] != "docker"
                            for record in records)
     unknown = sum(record["state"] not in TERMINAL | ACTIVE | {"assigned", "preparing", "ready"}
@@ -291,8 +306,8 @@ class Agent:
         self.project_delivery = ProjectDelivery(self)
         for folder in ("runs", "repos", "worktrees", "upload_cache"):
             (self.root / folder).mkdir(exist_ok=True)
-        for record in self.records():
-            if record["state"] in ACTIVE and record["spec"]["backend"] == "demo":
+        for record in self.records(ACTIVE):
+            if record["spec"]["backend"] == "demo":
                 # A recorded PID is never authority to kill an unknown process.
                 common.atomic_json(self._output(record) / "STOP", {"reason": "agent restarted"})
                 self._save(record, state="interrupted", _timing_uncertain=True,
@@ -491,7 +506,7 @@ class Agent:
                 failure = error
         raise failure or RuntimeError('No Center address available')
 
-    def snapshot(self, *, reuse_hardware=False):
+    def snapshot(self, *, reuse_hardware=False, heartbeat=False):
         # Re-read counters even when reusing GPU inventory. Only containers
         # whose ownership was verified this tick may offset their reservation.
         resident = {}
@@ -543,14 +558,15 @@ class Agent:
         desired = getattr(self, "resource_policy", None)
         result["resource_policy_revision"] = desired["revision"] if desired else 0
         result["resource_policy_error"] = getattr(self, "resource_policy_error", "")
-        result["pending_uploads"] = inspect_update_state(self.db)["pending_uploads"] if hasattr(self, "db") else None
+        update = inspect_update_state(self.db) if hasattr(self, "db") else None
+        result["pending_uploads"] = update["pending_uploads"] if update else None
         result["delivery"] = result_delivery.telemetry(self.db, getattr(self, "active_legacy_upload", None)) if hasattr(self, "db") else None
         if hasattr(self, "execution_transfer"):
             from .execution_transfer import telemetry
             result["execution_delivery"] = telemetry(self.db)
         # The controller must not infer a finished archive from a terminal job
         # report: output scanning and uploads happen later in the same tick.
-        result["update_quiescent"] = (inspect_update_state(self.db)["ready_for_update"]
+        result["update_quiescent"] = (update["ready_for_update"]
                                       and self.preparation is None
                                       and not self.project_delivery.installing) if hasattr(self, "db") else None
         for name, value in self.config.get("assets", {}).items():
@@ -562,7 +578,8 @@ class Agent:
             return self._apply_compute(node_policy.apply(result, desired))
         try:
             cached = getattr(self, '_hardware_sample', None)
-            if not reuse_hardware or not cached or time.monotonic() - cached[0] > 2:
+            max_age = 15 if heartbeat and update and not update["active_jobs"] else 2
+            if not reuse_hardware or not cached or time.monotonic() - cached[0] > max_age:
                 self._hardware_sample = None
                 self._exec(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=8)
                 query = self._exec(["nvidia-smi", "--query-gpu=uuid,name,memory.total,memory.free",
@@ -623,8 +640,8 @@ class Agent:
         availability = snapshot.get("availability", {})
         if availability.get("stopping"):
             self._cancel_preparation()
-            for record in self.records():
-                if record.get("execution_retired") or record["state"] in TERMINAL:
+            for record in self.records(ACTIVE | {"assigned", "preparing", "ready"}):
+                if record.get("execution_retired"):
                     continue
                 reason = availability.get("reason", "停止本机实验")
                 if availability.get("release_resources") and not record.get("resource_release"):
@@ -1411,7 +1428,7 @@ class Agent:
             finally:
                 self.active_legacy_upload = None
 
-    def tick(self, stop_requested=None):
+    def tick(self, stop_requested=None, *, include_jobs=True):
         worker_database.raise_storage_fault(self.db)
         """One durable cycle; losing Hub connectivity never abandons local ownership."""
         self.result_delivery.start()
@@ -1421,7 +1438,9 @@ class Agent:
             return stop_requested is not None and stop_requested()
 
         def result():
-            return {"online": self.online, "mode": self.mode, "jobs": self.records(), "error": self.last_error,
+            jobs = {"jobs": self.records()} if include_jobs else {"job_counts": dict(self.db.execute(
+                "SELECT json_extract(record,'$.state'),COUNT(*) FROM tasks GROUP BY json_extract(record,'$.state')"))}
+            return {"online": self.online, "mode": self.mode, **jobs, "error": self.last_error,
                     "compute_control": getattr(self, "last_compute_control", None),
                     "controller_agent": self._meta("controller_agent", {}), "availability": getattr(self, "last_availability", {})}
 
@@ -1442,14 +1461,20 @@ class Agent:
                 self.last_error = str(error)[:1000]
         if exiting():
             return result()
-        snapshot = self.snapshot()
+        # Only idle heartbeats can reuse a previous tick's probe. Every start
+        # below still requires a fresh Docker and GPU check.
+        snapshot = self.snapshot(reuse_hardware=not self._running_containers, heartbeat=True)
         self.last_availability = snapshot.get("availability", {})
         self._availability_tick(snapshot)
         if exiting():
             return result()
+        previous = snapshot.get("compute_control") or {}
         self._sync(snapshot)
-        snapshot = self.snapshot(reuse_hardware=True)
-        self._availability_tick(snapshot)
+        snapshot = self.snapshot(reuse_hardware=True, heartbeat=True)
+        # Do not repeat an entire Docker inventory in the same idle cycle.
+        if (previous.get("phase") not in ("released", "stopped") or not snapshot.get("update_quiescent")
+                or previous.get("intent") != compute_policy.control_intent(snapshot["availability"])):
+            self._availability_tick(snapshot)
         if exiting():
             return result()
         if self.mode == "drain":
@@ -1507,7 +1532,7 @@ def run(config_path, once=False):
     previous_status = None
     try:
         while True:
-            state = agent.tick()
+            state = agent.tick(include_jobs=False)
             status = (state["online"], state.get("error"))
             if status != previous_status:
                 message = f"Node {agent.config['node_id']}: " + ("Hub online" if state["online"] else "Hub offline; cached ready tasks continue locally")

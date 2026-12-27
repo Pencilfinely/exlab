@@ -28,7 +28,8 @@ class ComputeControlTests(unittest.TestCase):
         self.tasks, self.meta = [], {}
         self.agent = SimpleNamespace(config={"stop_grace_seconds": 60, "node_id": "70ti", "allow_demo": True}, last_error="", preparation=None,
             prep_mutex=threading.Lock(), prep_process=None, project_delivery=SimpleNamespace(installing=None),
-            processes={}, records=lambda: self.tasks, _inspect=Mock(return_value=None), _exec=Mock(return_value=SimpleNamespace(stdout="")),
+            processes={}, records=lambda states=None: [r for r in self.tasks if states is None or r["state"] in states],
+            _inspect=Mock(return_value=None), _exec=Mock(return_value=SimpleNamespace(stdout="")),
             _set_meta=lambda key, value: self.meta.update({key: value}),
             _save=lambda record, **fields: record.update(fields))
         self.agent._command = Mock(side_effect=lambda record, *_: record.update(stop_at=common.now()))
@@ -89,6 +90,29 @@ class ComputeControlTests(unittest.TestCase):
                 self.assertEqual(receipt["phase"], "blocked")
                 self.assertFalse(receipt["resources_released"])
         self.agent._exec.assert_not_called()
+
+    def test_release_batches_exact_owned_handles_and_rechecks_names(self):
+        self.tasks.extend([task(state="paused", id=str(i)*32, container_name=f"job-{i}") for i in (1, 2, 3)])
+        rows = [f'/job-{i}\t{str(i)*64}\texited\t{{"expman.job":"{str(i)*32}","expman.node":"70ti"}}'
+                for i in (1, 2)]
+        self.agent._exec.side_effect = [SimpleNamespace(stdout=value) for value in
+            ("unrelated\njob-1\njob-2\n", "\n".join(rows), "", "unrelated\n", "")]
+        self.assertEqual(self.tick("release")["phase"], "released")
+        commands = [call.args[0] for call in self.agent._exec.call_args_list]
+        self.assertEqual(commands[1][-2:], ["job-1", "job-2"])
+        self.assertEqual(commands[2], ["docker", "rm", "1"*64, "2"*64])
+        self.assertEqual([cmd[1] for cmd in commands], ["ps", "inspect", "rm", "ps", "ps"])
+        self.agent._inspect.assert_not_called()
+
+    def test_bulk_inspection_fails_closed_on_missing_foreign_or_live_output(self):
+        self.tasks.extend([task(state="paused", id=str(i)*32, container_name=f"job-{i}") for i in (1, 2)])
+        row = f'/job-1\t{"1"*64}\texited\t{{"expman.job":"{"1"*32}","expman.node":"70ti"}}'
+        for output in ("", row.replace("70ti", "other"), row.replace("exited", "running"), row.replace("job-1", "job-2")):
+            with self.subTest(output=output):
+                self.agent._exec.reset_mock()
+                self.agent._exec.side_effect = [SimpleNamespace(stdout="job-1\n"), SimpleNamespace(stdout=output)]
+                self.assertEqual(self.tick("release")["phase"], "blocked")
+                self.assertEqual(self.agent._exec.call_count, 2)
 
     def test_failed_or_foreign_inspection_never_reports_release(self):
         self.tasks.append(task(state="paused"))

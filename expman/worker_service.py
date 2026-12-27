@@ -6,6 +6,7 @@ configuration and its experiment directory remain the source of truth.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from contextlib import closing
 import hashlib
 import json
@@ -291,8 +292,10 @@ def stop(service_root=None):
 
 def _shutdown_requested(root):
     request = common.read_json(root / 'shutdown-request.json', {})
+    if not request.get('request_id'):
+        return False
     owner = common.read_json(root / 'status.json', {})
-    return bool(request.get('request_id') and request.get('pid') == owner.get('pid')
+    return bool(request.get('pid') == owner.get('pid')
                 and request.get('process_identity')
                 and request['process_identity'] == owner.get('process_identity'))
 
@@ -387,6 +390,7 @@ def _shutdown_step(root, agent):
     """Drain only local work; never sync, accept assignments or launch a task."""
     from .agent import ACTIVE, TERMINAL, _pid_alive, inspect_update_state
     from .runtime import docker_desktop_stopped
+    from .compute_control import historical_containers
     errors = []
     lingering = 0
     deferred = set()
@@ -394,6 +398,10 @@ def _shutdown_step(root, agent):
     docker_stopped = (not agent.config.get('allow_demo', False)
                       or any(record['spec']['backend'] == 'docker' for record in records)) and \
         docker_desktop_stopped(agent.config_path.parent)
+    # Send stop requests before doing any work on historical containers.
+    records.sort(key=lambda record: record['state'] in TERMINAL)
+    history = [r for r in records if r['state'] in TERMINAL]
+    inspected = False
     for record in records:
         try:
             if docker_stopped and record['spec']['backend'] == 'docker':
@@ -416,7 +424,12 @@ def _shutdown_step(root, agent):
                     continue
             if (record['state'] in TERMINAL and record['spec']['backend'] == 'docker'
                     and record.get('container_name')):
-                container = agent._inspect(record)
+                if not inspected:
+                    inspected = True
+                    containers = {}
+                    containers = historical_containers(agent, history)
+                container = (agent._inspect(record) if containers is None
+                             else containers.get(record['container_name']))
                 state = container['State'] if container else {}
                 if state.get('Running') or state.get('Restarting') or state.get('Paused'):
                     # A previous supervisor may have stopped before learning the
@@ -426,7 +439,7 @@ def _shutdown_step(root, agent):
                     if record.get('shutdown_stop_at') is None:
                         agent._save(record, shutdown_stop_at=common.now(), archive_scanned=False)
                     if common.now() - record['shutdown_stop_at'] >= float(agent.config.get('stop_grace_seconds', 60)):
-                        agent._exec(['docker', 'stop', '--time', '10', record['container_name']], timeout=30)
+                        agent._exec(['docker', 'stop', '--time', '10', container['Id']], timeout=30)
                     lingering += 1
             if record['state'] in ACTIVE:
                 if record.get('exit_requested_attempt') != record['attempt']:
@@ -764,6 +777,7 @@ def _log_exception(root, error):
 
 def _agent_loop(root, agent):
     previous = None
+    previous_control = None
     next_cleanup = 0
     windows_package = _settings(root).get('windows_package')
     next_report = 0
@@ -775,7 +789,8 @@ def _agent_loop(root, agent):
             continue
         if _update_stop_at_boundary(root, agent):
             return
-        snapshot = agent.tick(stop_requested=lambda: _shutdown_requested(root) or _update_pending(root))
+        snapshot = agent.tick(stop_requested=lambda: _shutdown_requested(root) or _update_pending(root),
+                              include_jobs=False)
         if _shutdown_requested(root):
             continue
         online = bool(snapshot['online'])
@@ -783,10 +798,9 @@ def _agent_loop(root, agent):
                   'Controller offline; cached tasks continue / 管理端离线，已缓存任务继续')
         if snapshot.get('error'):
             detail += ': ' + _redact(root, str(snapshot['error']))
-        counts = {}
-        for record in snapshot.get('jobs', []):
-            state = record.get('state', 'unknown')
-            counts[state] = counts.get(state, 0) + 1
+        counts = snapshot.get('job_counts')
+        if counts is None:
+            counts = Counter(record.get('state', 'unknown') for record in snapshot.get('jobs', []))
         _write_status(root, status='online' if online else 'offline', online=online,
                       storage_recovery_pending=False,
                       controller_agent=snapshot.get('controller_agent', {}), availability=snapshot.get('availability', {}),
@@ -817,7 +831,19 @@ def _agent_loop(root, agent):
         if detail != previous:
             print(detail, flush=True)
             previous = detail
-        time.sleep(max(0.1, float(agent.config.get('poll_seconds', 5))))
+        remaining = max(0.1, float(agent.config.get('poll_seconds', 5)))
+        control = snapshot.get('compute_control') or {}
+        transition = (control.get('intent'), control.get('phase'))
+        if online and transition != previous_control and control.get('mode') in ('stop', 'release'):
+            # A new policy can arrive in the sync response. Report its observed
+            # effect promptly, without accelerating the steady idle heartbeat.
+            remaining = min(remaining, 0.25)
+        previous_control = transition
+        while remaining > 0:
+            if (root / 'shutdown-request.json').exists() and _shutdown_requested(root):
+                break
+            time.sleep(min(remaining, 0.25))
+            remaining -= 0.25
 
 
 def _run_agent(root, config_path):

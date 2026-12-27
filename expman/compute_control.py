@@ -5,6 +5,7 @@ online. Fully stopping Docker/WSL belongs to the existing desktop lifecycle.
 """
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -12,11 +13,45 @@ import sys
 from . import common, compute_policy
 
 
+def container_names(agent):
+    output = agent._exec(["docker", "ps", "--all", "--format", "{{.Names}}"]).stdout
+    return set(output.splitlines())
+
+
+def historical_containers(agent, records):
+    """Resolve old handles in bounded batches, never by a name prefix or a short ID."""
+    handles = {r["container_name"]: r["id"] for r in records
+               if r["spec"]["backend"] == "docker" and r.get("container_name")}
+    if len(handles) < 2:
+        return None  # A single handle is cheaper to inspect directly.
+    present = sorted(handles.keys() & container_names(agent))
+    containers = {}
+    fields = "{{.Name}}\t{{.Id}}\t{{.State.Status}}\t{{json .Config.Labels}}"
+    for start in range(0, len(present), 64):
+        batch = present[start:start + 64]
+        output = agent._exec(["docker", "inspect", "--type", "container", "--format", fields, *batch]).stdout
+        for line in output.splitlines():
+            name, identity, status, raw = line.split("\t")
+            name = name.removeprefix("/")
+            labels = json.loads(raw)
+            if (name not in batch or name in containers or not re.fullmatch(r"[0-9a-f]{64}", identity)
+                    or not isinstance(labels, dict) or labels.get("expman.job") != handles[name]
+                    or labels.get("expman.node") != agent.config["node_id"]):
+                raise ValueError("无法确认历史容器身份或归属")
+            if status not in ("created", "exited", "dead", "running", "paused", "restarting"):
+                raise ValueError("无法确认历史容器状态")
+            containers[name] = {"Id": identity, "State": {"Status": status,
+                                "Running": status in ("running", "paused", "restarting")}}
+        if not all(name in containers for name in batch):
+            raise ValueError("历史容器核验结果不完整")
+    return containers
+
+
 def observe(agent, availability):
     from .agent import ACTIVE, TERMINAL, _pid_alive
 
     mode = availability.get("mode", "available")
-    records = agent.records()
+    records = agent.records(ACTIVE) if mode in ("available", "drain") else agent.records()
     active = [record for record in records if record["state"] in ACTIVE]
     preparing = agent.preparation is not None
     installing = agent.project_delivery.installing is not None
@@ -46,6 +81,8 @@ def observe(agent, availability):
         return result("stopping", "仍有未停止的本机任务")
 
     try:
+        containers = historical_containers(agent, records)
+        remove = []
         # Terminal task labels alone are insufficient: verify the execution
         # handles, including containers left behind by an older agent.
         for record in records:
@@ -58,7 +95,8 @@ def observe(agent, availability):
                 if record.get("ever_started") and not record.get("execution_stopped"):
                     return result("blocked", "实验缺少容器句柄，无法确认训练进程已停止")
                 continue
-            container = agent._inspect(record)  # Exact name and ownership labels checked here.
+            container = (agent._inspect(record) if containers is None
+                         else containers.get(record["container_name"]))
             if container is None:
                 continue
             state = container.get("State", {})
@@ -71,8 +109,13 @@ def observe(agent, availability):
                 identity = container.get("Id", "")
                 if not re.fullmatch(r"[0-9a-f]{64}", identity):
                     return result("blocked", "无法确认实验容器身份，清理未完成")
-                agent._exec(["docker", "rm", identity], timeout=30)
-                if agent._inspect(record) is not None:
+                remove.append((record, identity))
+        for start in range(0, len(remove), 64):
+            batch = remove[start:start + 64]
+            agent._exec(["docker", "rm", *(identity for _, identity in batch)], timeout=30)
+            remaining = container_names(agent) if containers is not None else None
+            for record, _ in batch:
+                if (record["container_name"] in remaining if remaining is not None else agent._inspect(record) is not None):
                     return result("blocked", "实验容器清理尚未确认")
                 agent._save(record, container_name=None, gpu_uuid=None, execution_stopped=True)
         if (sys.platform == "linux" and not agent.config.get("allow_demo", False) or
