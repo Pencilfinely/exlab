@@ -192,18 +192,53 @@ namespace ExperimentManagerDesktop {
         internal static string Run(string executable, params string[] args) {
             return RunWithTimeout(120000,executable,args);
         }
+        [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern IntPtr CreateJobObject(IntPtr attributes,string name);
+        [DllImport("kernel32.dll")] static extern bool AssignProcessToJobObject(IntPtr job,IntPtr process);
+        [DllImport("kernel32.dll")] static extern bool TerminateJobObject(IntPtr job,uint exitCode);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+
+        static string WslTimeout(string[] args,int timeoutMs,bool cleaned) {
+            int distro=Array.IndexOf(args,"-d"), command=Array.IndexOf(args,"--exec");
+            string name=distro>=0&&distro+1<args.Length?" "+args[distro+1]:"";
+            string phase=command>=0&&command+1<args.Length&&args[command+1]=="wslpath"?"路径转换 (wslpath)":
+                Array.IndexOf(args,"--list")>=0?"查询发行版":Array.IndexOf(args,"runtime-status")>=0?"检查 Docker 集成":"执行命令";
+            return "WSL"+name+" "+phase+"超时（"+Math.Ceiling(timeoutMs/1000.0)+" 秒）。"+
+                (cleaned?"已终止本次 Windows 调用。":"请检查本次调用是否残留。")+
+                "请检查发行版响应和 Docker Desktop 的 WSL 集成，重启前先确认本机没有运行中的实验。";
+        }
         internal static string RunWithTimeout(int timeoutMs,string executable, params string[] args) {
             var info=new ProcessStartInfo(executable,Arguments(args)) { WorkingDirectory=Package, UseShellExecute=false, CreateNoWindow=true,
                 RedirectStandardOutput=true, RedirectStandardError=true, StandardOutputEncoding=Encoding.UTF8, StandardErrorEncoding=Encoding.UTF8 };
-            if(Path.GetFileName(executable).Equals("wsl.exe",StringComparison.OrdinalIgnoreCase)&&Array.IndexOf(args,"--list")>=0) info.StandardOutputEncoding=Encoding.Unicode;
+            bool wsl=Path.GetFileName(executable).Equals("wsl.exe",StringComparison.OrdinalIgnoreCase);
+            if(wsl&&Array.IndexOf(args,"--list")>=0) info.StandardOutputEncoding=Encoding.Unicode;
             info.EnvironmentVariables["PYTHONUTF8"]="1"; info.EnvironmentVariables["PYTHONIOENCODING"]="utf-8";
             StringBuilder output=new StringBuilder(),error=new StringBuilder();
             using(var p=new Process { StartInfo=info }) {
-                p.OutputDataReceived += (s,e)=>{ if(e.Data!=null) lock(output) output.AppendLine(e.Data); };
-                p.ErrorDataReceived += (s,e)=>{ if(e.Data!=null) lock(error) error.AppendLine(e.Data); };
-                p.Start(); p.BeginOutputReadLine(); p.BeginErrorReadLine();
-                if(!p.WaitForExit(timeoutMs)) throw new Exception("操作仍在执行，请稍后查看状态或日志。后台安装可能需要下载依赖。");
-                p.WaitForExit();
+                var stdout=new TaskCompletionSource<bool>();
+                var stderr=new TaskCompletionSource<bool>();
+                p.OutputDataReceived += (s,e)=>{ if(e.Data==null) stdout.TrySetResult(true); else output.AppendLine(e.Data); };
+                p.ErrorDataReceived += (s,e)=>{ if(e.Data==null) stderr.TrySetResult(true); else error.AppendLine(e.Data); };
+                // A Store WSL launcher can leave a second wsl.exe holding the pipes.
+                // Only terminate this invocation on timeout. Successful starts may detach.
+                IntPtr job=wsl?CreateJobObject(IntPtr.Zero,null):IntPtr.Zero;
+                try {
+                    p.Start();
+                    bool owned=job!=IntPtr.Zero&&AssignProcessToJobObject(job,p.Handle);
+                    var clock=Stopwatch.StartNew();
+                    p.BeginOutputReadLine(); p.BeginErrorReadLine();
+                    bool done=p.WaitForExit(timeoutMs);
+                    if(!wsl) {
+                        if(!done) throw new TimeoutException("操作仍在执行，请稍后查看状态或日志。后台安装可能需要下载依赖。");
+                        p.WaitForExit();
+                    } else if(!done||!Task.WaitAll(new Task[]{stdout.Task,stderr.Task},(int)Math.Max(0,timeoutMs-clock.ElapsedMilliseconds))) {
+                        bool cleaned=owned&&TerminateJobObject(job,1);
+                        if(!cleaned&&!p.HasExited) {
+                            try { p.Kill(); } catch(InvalidOperationException) {} catch(System.ComponentModel.Win32Exception) {}
+                        }
+                        cleaned=p.WaitForExit(2000)&&cleaned;
+                        throw new TimeoutException(WslTimeout(args,timeoutMs,cleaned));
+                    }
+                } finally { if(job!=IntPtr.Zero) CloseHandle(job); }
                 string value=output.ToString().Replace("\0", "").Trim();
                 if(p.ExitCode!=0 && !value.StartsWith("{")) throw new Exception((value+"\n"+error.ToString()).Trim());
                 return value;
@@ -457,7 +492,7 @@ namespace ExperimentManagerDesktop {
                 var stopped=VerifyBackendStopped(destination,dataPath,settings);
                 if(App.Worker&&stopped!=null) {
                     string distribution=App.Text(settings,"distribution");
-                    string package=App.Run("wsl.exe","-d",distribution,"--exec","wslpath","-a",destination).Trim();
+                    string package=App.RunWithTimeout(20000,"wsl.exe","-d",distribution,"--exec","wslpath","-a",destination).Trim();
                     CompleteWorkerInstallation(package,version,stopped,arguments=> {
                         var command=new List<string>{"-d",distribution};
                         if(WorkerBoot.Managed){command.Add("-u");command.Add(WorkerBoot.Load().LinuxUser);}
@@ -494,7 +529,7 @@ namespace ExperimentManagerDesktop {
                 string distribution=App.Text(settings,"distribution");
                 // A fresh worker installation has no selected Linux service yet.
                 if(string.IsNullOrEmpty(distribution))return null;
-                string package=App.Run("wsl.exe","-d",distribution,"--exec","wslpath","-a",destination).Trim();
+                string package=App.RunWithTimeout(20000,"wsl.exe","-d",distribution,"--exec","wslpath","-a",destination).Trim();
                 state=App.Command("wsl.exe",WorkerBoot.InstalledCommand(distribution,package,"install-status"));
             } else state=App.Command(Path.Combine(destination,"runtime","python.exe"),"-m","expman.desktop",
                 "controller-install-status","--root",Path.GetFullPath(dataPath));
@@ -1045,13 +1080,13 @@ namespace ExperimentManagerDesktop {
             string distribution=SelectedDistribution,credential=pairing.Text;
             string selected=existing.SelectedIndex>0?configs[existing.SelectedIndex]:"";
             return await Task.Run(()=> {
-                string package=App.Run("wsl.exe","-d",distribution,"--exec","wslpath","-a",App.Package).Trim();
+                string package=App.RunWithTimeout(20000,"wsl.exe","-d",distribution,"--exec","wslpath","-a",App.Package).Trim();
                 var argv=new List<string>{"-d",distribution,"--exec","bash",package+"/Client-Worker.sh",action};
                 argv.AddRange(options);
                 if(action=="start"||action=="install") {
                     if(action=="install") {argv.Add("--backend");argv.Add("detached");}
                     if(!string.IsNullOrEmpty(selected)) {argv.Add("--config");argv.Add(selected);}
-                    else if((action=="start"||action=="install")&&!string.IsNullOrEmpty(credential)&&File.Exists(credential)) {argv.Add("--pairing");argv.Add(App.Run("wsl.exe","-d",distribution,"--exec","wslpath","-a",credential).Trim());}
+                    else if((action=="start"||action=="install")&&!string.IsNullOrEmpty(credential)&&File.Exists(credential)) {argv.Add("--pairing");argv.Add(App.RunWithTimeout(20000,"wsl.exe","-d",distribution,"--exec","wslpath","-a",credential).Trim());}
                 }
                 var result=App.CommandWithTimeout(action=="storage-clean"||action=="storage-scan"?43200000:action=="gpu-enable"?300000:120000,"wsl.exe",argv.ToArray());
                 if(action=="update-status"||action.StartsWith("storage-"))return result;

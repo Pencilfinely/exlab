@@ -407,6 +407,25 @@ using System.Threading;
 using System.Threading.Tasks;
 using ExperimentManagerDesktop;
 static class InstallProbeTests {
+    static void TestWslTimeout(string root) {
+        string stub=Path.Combine(root,"wsl.exe");
+        File.Copy(Assembly.GetExecutingAssembly().Location,stub);
+        Assert(App.RunWithTimeout(5000,stub,"--probe-ok")=="ok","Lost WSL output");
+        foreach(string mode in new[]{"hold","exit"}) {
+            string pidFile=Path.Combine(root,mode+".wslpid");
+            var watch=Stopwatch.StartNew();
+            try {
+                App.RunWithTimeout(1500,stub,"-d","Ubuntu","--exec","wslpath",mode,pidFile);
+                throw new Exception("Expected WSL timeout");
+            } catch(TimeoutException ex) {
+                Assert(ex.Message.Contains("Ubuntu")&&ex.Message.Contains("wslpath")&&!ex.Message.Contains(pidFile),"Unsafe or vague timeout");
+            }
+            Assert(watch.ElapsedMilliseconds<6000,"Inherited pipe blocked beyond timeout");
+            int pid=Int32.Parse(File.ReadAllText(pidFile));
+            try {using(var child=Process.GetProcessById(pid))Assert(child.WaitForExit(1500),"WSL child leaked");}
+            catch(ArgumentException) {} // Already reaped.
+        }
+    }
     static int assertions;
     static void Assert(bool condition,string message) {assertions++;if(!condition)throw new Exception(message);}
     static void Reject(Action action,string message) {
@@ -1011,6 +1030,16 @@ static class InstallProbeTests {
             while(!File.Exists(release)&&DateTime.UtcNow<until)Thread.Sleep(100);
             return 0;
         }
+        if(Path.GetFileName(Assembly.GetExecutingAssembly().Location)=="wsl.exe") {
+            if(args[0]=="--probe-ok"){Console.WriteLine("ok");return 0;}
+            if(args[0]=="--probe-child"){Thread.Sleep(12000);return 0;}
+            using(var child=Process.Start(new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,"--probe-child"){
+                UseShellExecute=false,CreateNoWindow=true})) {
+                File.WriteAllText(args[5],child.Id.ToString());
+                if(args[4]=="hold")child.WaitForExit();
+            }
+            return 0;
+        }
         if(args.Length==1&&args[0]=="--boot-run") {
             if(Environment.GetEnvironmentVariable("EXLAB_TEST_BOOT_HANDOFF")!="1")return 37;
             string root=Environment.GetEnvironmentVariable("LOCALAPPDATA");
@@ -1029,6 +1058,7 @@ static class InstallProbeTests {
             return WorkerBoot.StartInstalledVersion;
         }
         try {
+            TestWslTimeout(args[0]);
             BootLauncher(args[0]);BootUpdateHandoff(args[0]);assertions+=WorkerMoveTests.Run(args[0]);WorkerCompletion();InstallerWiring();ComputeActivation(args[0]);DockerRecovery(args[0]);ComputeControlReceipts();UnifiedWorkerRelease();MemoryRelease();RegistryAndContainerRelease();HostControl(args[0]);WorkerRestoreReadiness(args[0]);HostHeartbeatDuringRestore().GetAwaiter().GetResult();
             Assert(DesktopRuntime.CanShutdownAll("Ubuntu",new[]{"Ubuntu","docker-desktop","docker-desktop-data"}),"Idle ExLab runtime should allow full WSL shutdown.");
             Assert(!DesktopRuntime.CanShutdownAll("Ubuntu",new[]{"Ubuntu","Debian"}),"Another WSL distribution must prevent full shutdown.");

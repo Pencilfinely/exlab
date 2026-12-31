@@ -582,14 +582,15 @@ class Agent:
             if not reuse_hardware or not cached or time.monotonic() - cached[0] > max_age:
                 self._hardware_sample = None
                 self._exec(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=8)
-                query = self._exec(["nvidia-smi", "--query-gpu=uuid,name,memory.total,memory.free",
+                query = self._exec(["nvidia-smi", "--query-gpu=uuid,name,memory.total,memory.free,utilization.gpu",
                                     "--format=csv,noheader,nounits"], timeout=8)
                 cached = self._hardware_sample = (time.monotonic(), query.stdout)
             result["docker_available"] = True
             for row in csv.reader(io.StringIO(cached[1])):
-                if len(row) != 4:
+                if len(row) not in (4, 5):
                     continue
-                gpu_uuid, name, total, free = [value.strip() for value in row]
+                gpu_uuid, name, total, free = [value.strip() for value in row[:4]]
+                utilization = row[4].strip() if len(row) == 5 else ""
                 configured = self.config.get("gpu_policy", {}).get(gpu_uuid)
                 if not isinstance(configured, dict):
                     continue
@@ -604,6 +605,9 @@ class Agent:
                     for pattern in self.config["profiles"][key].get("gpu_name_patterns", [])
                     if isinstance(pattern, str) and pattern)]
                 result["gpus"].append({"uuid": gpu_uuid, "name": name, "total_mb": total_mb,
+                    "utilization_pct": int(utilization) if utilization.isdecimal() else None,
+                    "sample_age_seconds": round(time.monotonic() - cached[0], 2),
+                    "active": gpu_uuid in resident,
                     "active_ram_mb": resident.get(gpu_uuid, 0),
                     "free_mb": free_mb, "reserve_mb": configured.get("reserve_mb", 2048),
                     "max_jobs": configured.get("max_jobs", 1), "profiles": gpu_profiles,
@@ -1083,6 +1087,10 @@ class Agent:
         # WSL may expose every GPU despite Docker's device request. Select the
         # assigned physical UUID in CUDA too; logical device 0 is then this GPU.
         execution["cuda_visible_devices"] = choice["gpu_uuid"]
+        reserve = ("vram_margin_mb" in choice and
+                   re.fullmatch(r"python(?:3(?:\.\d+)?)?", spec["command"][0].rsplit("/", 1)[-1]) is not None)
+        if reserve:
+            execution["vram_request_mb"] = spec["resources"]["gpu_memory_mb"]
         common.atomic_json(output / f"execution-attempt-{record['attempt']}.json", execution)
         checkout = self.root / "worktrees" / record["id"]
         self._verify_checkout(checkout, spec["source"]["commit"])
@@ -1102,6 +1110,20 @@ class Agent:
                 "--user", container_user, "--read-only", "--cap-drop=ALL", "--security-opt", "no-new-privileges",
                 "--tmpfs", "/tmp:rw,nosuid,size=512m", "--workdir", "/workspace/code"]
         command = spec["command"]
+        if reserve:
+            # Use the same interpreter as the training code. The lease guard
+            # runs with -I -S and the outer project harness skips this hook.
+            from importlib import resources
+            folder = execution_lease.directory(self, record) / "grants"
+            folder.mkdir(parents=True, exist_ok=True)
+            hook = folder / "sitecustomize.py"
+            hook.write_bytes(resources.files("expman").joinpath("gpu_reservation.py").read_bytes())
+            mounts.append((hook, "/exlab-vram/sitecustomize.py", True))
+            image_env = current.get("Config", {}).get("Env") or []
+            path = next((v.split("=", 1)[1] for v in image_env if v.startswith("PYTHONPATH=")), "")
+            argv += ["--env", "PYTHONPATH=/exlab-vram" + (":" + path if path else ""),
+                     "--env", "EXLAB_VRAM_MB=" + str(execution["vram_request_mb"]),
+                     "--env", "EXLAB_VRAM_MARGIN_MB=" + str(choice["vram_margin_mb"])]
         if adapter_dir:
             mounts.append((adapter_dir, "/exlab-restore", True))
             command = [command[0], "/exlab-restore/harness.py", *command[2:]]

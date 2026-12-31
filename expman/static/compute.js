@@ -11,7 +11,10 @@
     const matching=control&&control.policy&&['mode','revision','source','until','reason'].every(key=>(control.policy[key]??null)===(availability[key]??null));
     const host=snap.host_control,hostConfirmed=host?.online&&host.matches,runtime=host?.online?host.runtime?.state:null;
     if(hostConfirmed&&host.phase==='restarting'&&(!runtime||runtime==='starting'))return {label:'正在恢复运行环境',detail:host.detail};
-    if(hostConfirmed&&snap.host_control.phase==='blocked'&&mode!=='release')return {label:'运行环境操作未完成',detail:snap.host_control.detail};
+    if(hostConfirmed&&host.phase==='blocked'&&mode!=='release'){
+      const label=/WSL.*超时/.test(host.detail)?'WSL 响应超时':host.activation_pending?'恢复接单失败':'运行环境操作未完成';
+      return {label,detail:host.detail};
+    }
     if(worker.online===false||!snap.host_control?.online&&worker.last_seen!==undefined&&Date.now()/1000-worker.last_seen>=45)
       return {label:'离线 · 当前执行状态未知',detail:matching?'上次回报：'+phaseLabels[control.phase]+'。'+control.detail:'等待 Worker 连接并核验；离线不能视为已释放。'};
     if(runtime==='held')return {label:'在线 · 本机已停用算力',detail:'请在 Windows Worker 上解除本机停用。'};

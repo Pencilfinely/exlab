@@ -499,6 +499,24 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(record["command_ack"], 0)
         self.assertEqual(record["state"], "interrupted")
 
+    def test_a6000_uses_readonly_training_hook_and_preserves_image_path(self):
+        record = self.record("ready", self.docker_spec())
+        env = record["spec"]["environments"][0]
+        record["cached_environments"] = [{**env, "image_id": "sha256:cached"}]
+        image = {"Id": "sha256:cached", "Config": {"Env": ["PYTHONPATH=/opt/image"]}}
+        with patch("expman.agent.sys.platform", "linux"), \
+                patch("expman.agent.os.getuid", return_value=1234, create=True), \
+                patch("expman.agent.os.getgid", return_value=5678, create=True), \
+                patch.object(self.agent, "_exec") as execute, patch.object(self.agent, "_verify_checkout"):
+            execute.return_value.stdout = json.dumps([image])
+            self.agent._start(record, {"gpu_uuid": "GPU-1", "environment": env, "vram_margin_mb": 1024})
+        command = execute.call_args_list[1].args[0]
+        self.assertIn("PYTHONPATH=/exlab-vram:/opt/image", command)
+        self.assertIn("EXLAB_VRAM_MB=2000", command)
+        self.assertIn("EXLAB_VRAM_MARGIN_MB=1024", command)
+        self.assertTrue(any("dst=/exlab-vram/sitecustomize.py,readonly" in v for v in command))
+        self.assertEqual(command[-2:], ["python", "train.py"])
+
     def test_docker_create_uses_fixed_inputs_and_never_implicitly_pulls(self):
         record = self.record("ready", self.docker_spec())
         environment = record["spec"]["environments"][0]
@@ -525,6 +543,7 @@ class AgentTests(unittest.TestCase):
         self.assertIn("--pull=never", command)
         self.assertIn("--restart=no", command)
         self.assertIn("device=GPU-allowed", command)
+        self.assertNotIn("EXLAB_VRAM", " ".join(command))
         self.assertIn("EXPERIMENT_ATTEMPT=1", command)
         self.assertTrue(any("dst=/workspace/code,readonly" in item for item in command))
         self.assertNotIn("/var/run/docker.sock", " ".join(command))

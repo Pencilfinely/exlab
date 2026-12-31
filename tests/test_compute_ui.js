@@ -94,6 +94,11 @@ async function main(){
   worker.last_seen=0;worker.snapshot.host_control={online:true,matches:true,phase:'released'};
   assert.equal(compute.nodeState(worker).label,'资源已释放 · 接单已暂停');
   worker.snapshot.host_control.phase='restarting';assert.equal(compute.nodeState(worker).label,'正在恢复运行环境');
+  const blocked={snapshot:{host_control:{online:true,matches:true,phase:'blocked',activation_pending:true,detail:'恢复接单失败：WSL Ubuntu 路径转换 (wslpath)超时'}}};
+  assert.equal(compute.nodeState(blocked).label,'WSL 响应超时');
+  assert.match(compute.nodeState(blocked).detail,/wslpath/);
+  blocked.snapshot.host_control.detail='Docker 启动失败';
+  assert.equal(compute.nodeState(blocked).label,'恢复接单失败');
   delete worker.snapshot.host_control;delete worker.last_seen;
   worker.snapshot.availability={...desired,reason:'新的请求'};assert.equal(compute.nodeState(worker).label,'等待 Worker 核验');
   worker.snapshot.availability=desired;worker.online=false;assert.equal(compute.nodeState(worker).label,'离线 · 当前执行状态未知');

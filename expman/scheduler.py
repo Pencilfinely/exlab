@@ -1,4 +1,4 @@
-"""Conservative, explainable admission; no claim of GPU memory isolation."""
+"""Admission against per-device telemetry and local resource policies."""
 from __future__ import annotations
 
 import copy
@@ -8,10 +8,30 @@ import json
 import re
 from .common import now
 from . import execution_lease
+from .gpu_reservation import ANCHOR_MB
 
 
 def _valid_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def is_a6000(gpu):
+    return bool(re.search(r"\bA6000\b", str(gpu.get("name", "")), re.I))
+
+
+def _available_for_start(gpu, resources, heartbeat_age=0):
+    if not is_a6000(gpu):
+        return True
+    free = gpu.get("free_mb")
+    utilization = gpu.get("utilization_pct")
+    age = gpu.get("sample_age_seconds")
+    # Old workers lack the utilization sample and in-process reservation.
+    # Leave these tasks queued across a rolling upgrade.
+    return (_valid_number(age) and 0 <= age + heartbeat_age <= 20
+            and _valid_number(utilization) and 0 <= utilization < 90
+            and _valid_number(free) and _valid_number(gpu.get("total_mb"))
+            and resources["gpu_memory_mb"] + gpu.get("reserve_mb", 2048) + ANCHOR_MB <= free <= gpu["total_mb"]
+            and not (gpu.get("active") and (resources["exclusive"] or gpu.get("max_jobs", 1) == 1)))
 
 
 def in_window(snapshot):
@@ -41,7 +61,7 @@ def in_window(snapshot):
     return False
 
 
-def eligible(task, snapshot):
+def eligible(task, snapshot, *, heartbeat_age=0, assigned=0):
     planning = task.get("planning", {})
     capabilities = snapshot.get("capabilities", [])
     if planning.get("lease_seconds") and execution_lease.CAPABILITY not in capabilities:
@@ -68,11 +88,18 @@ def eligible(task, snapshot):
         return False
     profiles = snapshot.get("profiles", {})
     matching = {x["profile"] for x in task["environments"] if profiles.get(x["profile"]) == x["image"]}
-    return any(_valid_number(gpu.get("total_mb")) and
-               (not gpu_uuids or gpu.get("uuid") in gpu_uuids) and
-               gpu["total_mb"] - gpu.get("reserve_mb", 2048) >= resources["gpu_memory_mb"] and
-               gpu.get("max_jobs", 1) > 0 and matching.intersection(gpu.get("profiles", []))
-               for gpu in snapshot.get("gpus", []))
+    gpus = snapshot.get("gpus", [])
+    usable = [gpu for gpu in gpus if _valid_number(gpu.get("total_mb"))
+              and (not gpu_uuids or gpu.get("uuid") in gpu_uuids)
+              and _available_for_start(gpu, resources, heartbeat_age)
+              and gpu["total_mb"] - gpu.get("reserve_mb", 2048) >= resources["gpu_memory_mb"]
+              and gpu.get("max_jobs", 1) > 0 and matching.intersection(gpu.get("profiles", []))]
+    # Do not dispatch a batch of exclusive jobs against one idle A6000.
+    if assigned and resources.get("exclusive") and all(is_a6000(gpu) for gpu in gpus):
+        pending = assigned - sum(bool(gpu.get("active")) for gpu in gpus)
+        if pending >= len(usable):
+            return False
+    return bool(usable)
 
 
 def ram_headroom(snapshot, active):
@@ -124,6 +151,8 @@ def select_device(task, snapshot, active):
             continue
         if not _valid_number(gpu.get("free_mb")) or gpu["free_mb"] < 0:
             continue
+        if not _available_for_start(gpu, resources):
+            continue
         colocated = [item for item in active if item.get("gpu_uuid") == gpu["uuid"]]
         if len(colocated) >= gpu.get("max_jobs", 1):
             continue
@@ -139,12 +168,16 @@ def select_device(task, snapshot, active):
                             if profiles.get(env["profile"]) == env["image"]
                             and env["profile"] in gpu.get("profiles", [])), None)
         if environment:
-            candidates.append((available - resources["gpu_memory_mb"], gpu["uuid"], environment))
+            rank = (gpu["utilization_pct"], -available) if is_a6000(gpu) else (0, available)
+            candidates.append((rank, gpu, environment))
     if not candidates:
         return None
-    # Best fit leaves a large card available for a larger future job.
-    _, gpu_uuid, environment = min(candidates, key=lambda item: item[0])
-    return {"gpu_uuid": gpu_uuid, "environment": environment}
+    # A6000: prefer quieter cards with more headroom. Other cards retain best fit.
+    _, gpu, environment = min(candidates, key=lambda item: item[0])
+    choice = {"gpu_uuid": gpu["uuid"], "environment": environment}
+    if is_a6000(gpu):
+        choice["vram_margin_mb"] = gpu.get("reserve_mb", 2048)
+    return choice
 
 
 def _matching_template(task, snapshot):
@@ -243,11 +276,12 @@ def choose_assignment(task, nodes, counts):
             snapshot.get("capabilities", []))
         node_task = restart_task if default_restart and supports_restart else task
         bound = _bind_project(node_task, snapshot, original)
-        if bound is None or not eligible(bound, snapshot):
-            continue
         policy = snapshot.get("policy", {})
         count = counts.get(node["id"], 0)
         if count >= policy.get("max_prefetch", 4):
+            continue
+        age = max(0, timestamp - node["last_seen"])
+        if bound is None or not eligible(bound, snapshot, heartbeat_age=age, assigned=count):
             continue
         duration = duration_estimate(task, node)
         queued = node.get("queued_work_seconds", count * duration)

@@ -1,8 +1,13 @@
 """Admission boundaries for shared GPUs; no Docker or real workloads required."""
 import copy
+import os
+import sys
 import unittest
+from unittest.mock import Mock, patch
 
-from expman.scheduler import eligible, select_device
+from expman import gpu_reservation
+from expman.common import now
+from expman.scheduler import choose_node, eligible, select_device
 from tests.test_core import gpu_task, snapshot
 
 
@@ -10,6 +15,59 @@ class GPUSharingTests(unittest.TestCase):
     def setUp(self):
         self.snapshot = snapshot()
         self.snapshot["policy"].update(cpu_budget=8, ram_budget_mb=32000)
+
+    def test_training_process_waits_and_keeps_one_verified_segment_across_cache_flush(self):
+        mib = gpu_reservation.MIB
+        torch = Mock()
+        torch.cuda.device_count.return_value = 1
+        torch.cuda.get_allocator_backend.return_value = "native"
+        torch.cuda.mem_get_info.side_effect = [(6000*mib, 49140*mib), (8192*mib, 49140*mib)]
+        torch.cuda.memory_reserved.return_value = 5502*mib
+        torch.cuda.memory_allocated.return_value = 2*mib
+        slab, anchor = Mock(), Mock()
+        slab.data_ptr.return_value = anchor.data_ptr.return_value = 4096
+        torch.empty.side_effect = [slab, anchor]
+        with patch.dict(os.environ, EXLAB_VRAM_MB="5500", EXLAB_VRAM_MARGIN_MB="1024"), \
+                patch.dict(sys.modules, torch=torch), patch("expman.gpu_reservation.time.sleep") as sleep:
+            with patch.object(sys, "argv", ["/workspace/code/.expman/runtime/harness.py"]):
+                gpu_reservation.start()
+                torch.empty.assert_not_called()
+            with patch.object(sys, "argv", ["train.py"]):
+                gpu_reservation.start()
+                self.assertNotIn("EXLAB_VRAM_MB", os.environ)
+                gpu_reservation.start()
+        sleep.assert_called_once_with(5)
+        self.assertEqual([c.args[0] for c in torch.empty.call_args_list], [5502*mib, 2*mib])
+        torch.cuda.empty_cache.assert_called_once()
+        self.assertIs(torch.cuda._exlab_vram_anchor, anchor)
+        torch.cuda.mem_get_info.side_effect = [(8192*mib, 49140*mib)]
+        torch.empty.side_effect = [slab, anchor]
+        torch.cuda.memory_reserved.return_value = 2*mib
+        with self.assertRaisesRegex(RuntimeError, "显存块"):
+            gpu_reservation.reserve(torch, 5500, 1024)
+
+    def test_a6000_requires_recent_free_memory_and_compute_before_assignment_and_start(self):
+        spec = gpu_task(5500, True)
+        gpu = self.snapshot["gpus"][0]
+        gpu.update(name="NVIDIA RTX A6000", reserve_mb=1024, max_jobs=1, free_mb=6526,
+                   sample_age_seconds=1, utilization_pct=20)
+        node = {"id": "a6000", "last_seen": now(), "snapshot": self.snapshot}
+        self.assertEqual(choose_node(spec, [node], {}), "a6000")
+        self.assertEqual(select_device(spec, self.snapshot, [])["vram_margin_mb"], 1024)
+        self.assertIsNone(choose_node(spec, [node], {"a6000": 1}))
+        self.assertIsNone(choose_node(spec, [dict(node, last_seen=now()-21)], {}))
+        for changes in (dict(free_mb=6525), dict(free_mb=None), dict(utilization_pct=90),
+                        dict(utilization_pct=None), dict(sample_age_seconds=22), dict(active=True)):
+            snap = dict(self.snapshot, gpus=[dict(gpu, **changes)])
+            self.assertIsNone(choose_node(spec, [dict(node, snapshot=snap)], {}), changes)
+            self.assertIsNone(select_device(spec, snap, []), changes)
+        other = dict(gpu, uuid="GPU-2", free_mb=12000, utilization_pct=5)
+        self.snapshot["gpus"].append(other)
+        self.assertEqual(select_device(spec, self.snapshot, [])["gpu_uuid"], "GPU-2")
+        other["utilization_pct"] = 92
+        self.assertEqual(select_device(spec, self.snapshot, [])["gpu_uuid"], "GPU-1")
+        gpu["free_mb"] = 1000
+        self.assertIsNone(select_device(spec, self.snapshot, []))
 
     def active(self, memory=4000, *, exclusive=False, gpu="GPU-1", cpu=1, ram=1024):
         task = gpu_task(memory, exclusive)

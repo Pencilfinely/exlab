@@ -112,6 +112,7 @@
         bar.setAttribute('role','progressbar');bar.setAttribute('aria-label','已用显存');bar.setAttribute('aria-valuemin','0');bar.setAttribute('aria-valuemax','100');bar.setAttribute('aria-valuenow',String(pct));
         const fill=el('i');if(fill.style)fill.style.width=pct+'%';bar.append(fill);card.append(bar);
         card.append(el('p',`显存剩余 ${(gpu.free_mb/1024).toFixed(1)} / ${(gpu.total_mb/1024).toFixed(1)} GiB`,'muted small'));
+        if(Number.isFinite(gpu.utilization_pct))card.append(el('p',`GPU 利用率 ${gpu.utilization_pct}%`,'muted small'));
       }else card.append(head,el('p','暂无显存数据','muted small'));
       box.append(card);
     }
